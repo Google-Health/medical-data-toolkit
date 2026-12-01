@@ -23,10 +23,15 @@
     },
     "immunizations": [
       {
+        "dosage_reason": "First dose",
+        "dosage": "1",
         "vaccine_name": "Covaxin",
+        "date": "2026-01-01T10:30:00Z",
+        "patient_type": "ADULT",
+        "lot_number": "LOT-2026-01",
+        "manufacturer": "Bharat Biotech",
         "vaccine_code": "1119349007",
-        "vaccine_code_name": "Severe acute respiratory syndrome coronavirus 2 antigen",
-        "date": "2026-01-01"
+        "vaccine_code_name": "Severe acute respiratory syndrome coronavirus 2 antigen"
       }
     ]
   },
@@ -38,7 +43,7 @@
       "value": "d40404b8-553c-4a69-8b62-7d2e995678a1"
     },
     "type": "document",
-    "timestamp": "2026-01-01T00:00:00Z",
+    "timestamp": "2026-01-01T10:30:00Z",
     "meta": {
       "profile": [
         "https://nrces.in/ndhm/fhir/r4/StructureDefinition/DocumentBundle"
@@ -69,7 +74,7 @@
           "subject": {
             "reference": "urn:uuid:c306296f-3e76-4958-9a3a-f44f213c6183"
           },
-          "date": "2026-01-01T00:00:00Z",
+          "date": "2026-01-01T10:30:00Z",
           "author": [
             {
               "reference": "urn:uuid:f0e83800-db7d-4dbb-8e2e-f1b8b34ffdf1"
@@ -208,7 +213,7 @@
             "display": "ambulatory"
           },
           "period": {
-            "start": "2026-01-01T00:00:00Z"
+            "start": "2026-01-01T10:30:00Z"
           },
           "subject": {
             "reference": "urn:uuid:c306296f-3e76-4958-9a3a-f44f213c6183"
@@ -263,8 +268,12 @@
           "encounter": {
             "reference": "urn:uuid:e10cd505-e823-4249-912e-4e3cf8fb4e8e"
           },
-          "occurrenceDateTime": "2026-01-01T00:00:00Z",
+          "occurrenceDateTime": "2026-01-01T10:30:00Z",
           "primarySource": false,
+          "manufacturer": {
+            "display": "Bharat Biotech"
+          },
+          "lotNumber": "LOT-2026-01",
           "performer": [
             {
               "function": {

@@ -70,11 +70,15 @@ class AbdmRadiologyReportFhirGeneratorTest(
         patient=patient_data,
         practitioner=practitioner_data,
         service_provider=org_data,
-        exam_name="CT Brain",
-        modality_type="CT",
-        findings="No abnormalities detected.",
-        conclusion="Normal CT Brain.",
         study_date=datetime.datetime(2026, 1, 1, 10, 0, 0),
+        exams=[
+            resources.RadiologyExam(
+                exam_name="CT Brain",
+                modality_type="CT",
+                findings="No abnormalities detected.",
+                conclusion="Normal CT Brain.",
+            )
+        ],
     )
 
     bundle = generator.generate_fhir(doc)
@@ -108,18 +112,32 @@ class AbdmRadiologyReportFhirGeneratorTest(
         "https://nrces.in/ndhm/fhir/r4/StructureDefinition/DiagnosticReportImaging",
     )
     self.assertEqual(report.code.text.value, "CT Brain")
-    self.assertEqual(
-        report.conclusion.value,
-        "Findings: No abnormalities detected.\nConclusion: Normal CT Brain.",
-    )
+    self.assertEqual(report.conclusion.value, "Normal CT Brain.")
 
-    # Verify category is SNOMED CT for service
-    self.assertLen(report.category, 1)
+    # Verify category: Radiology + modality service section.
+    self.assertLen(report.category, 2)
     category_coding = report.category[0].coding[0]
-    self.assertEqual(category_coding.system.value, "http://snomed.info/sct")
     self.assertEqual(
-        category_coding.code.value, "721981007"
-    )  # Diagnostic studies report
+        category_coding.system.value,
+        "http://terminology.hl7.org/CodeSystem/v2-0074",
+    )
+    self.assertEqual(category_coding.code.value, "RAD")
+    self.assertEqual(report.category[1].coding[0].code.value, "CT")
+
+    # Verify the single exam Observation carries findings and impression.
+    observations = [
+        entry.resource.observation
+        for entry in bundle.entry
+        if entry.resource.HasField("observation")
+    ]
+    self.assertLen(observations, 1)
+    self.assertEqual(
+        [c.value.string_value.value for c in observations[0].component],
+        ["No abnormalities detected.", "Normal CT Brain."],
+    )
+    self.assertEqual(
+        report.result[0].uri.value, f"urn:uuid:{observations[0].id.value}"
+    )
 
     # Verify Patient is present
     patient = None
@@ -189,16 +207,20 @@ class AbdmRadiologyReportFhirGeneratorTest(
         patient=patient_data,
         practitioner=None,
         service_provider=org_data,
-        exam_name="CTA Brain",
-        modality_type="CT",
-        modality_subtype="Angio",
-        region_imaged="Head",
-        contrast_used="W contrast",
-        procedure_loinc_code="82692-5",
-        procedure_loinc_common_name="CT Head and Neck WO contrast",
-        findings="No abnormalities detected.",
-        conclusion="Normal CTA Brain.",
         study_date=datetime.datetime(2026, 1, 1, 10, 0, 0),
+        exams=[
+            resources.RadiologyExam(
+                exam_name="CTA Brain",
+                modality_type="CT",
+                modality_subtype="Angio",
+                region_imaged="Head",
+                contrast_used="W contrast",
+                procedure_loinc_code="82692-5",
+                procedure_loinc_common_name="CT Head and Neck WO contrast",
+                findings="No abnormalities detected.",
+                conclusion="Normal CTA Brain.",
+            )
+        ],
     )
 
     bundle = generator.generate_fhir(doc)
@@ -218,7 +240,7 @@ class AbdmRadiologyReportFhirGeneratorTest(
         report.code.coding[0].display.value,
         "CT Head and Neck WO contrast",
     )
-    self.assertEqual(report.category[0].text.value, "CT Angio")
+    self.assertEqual(report.category[1].text.value, "CT Angio")
 
   def test_generate_fhir_with_loinc_no_common_name(self):
     generator = (
@@ -232,16 +254,20 @@ class AbdmRadiologyReportFhirGeneratorTest(
         patient=patient_data,
         practitioner=None,
         service_provider=org_data,
-        exam_name="CT Brain",
-        modality_type="CT",
-        modality_subtype=None,
-        region_imaged="Head",
-        contrast_used=None,
-        procedure_loinc_code="82692-5",
-        procedure_loinc_common_name=None,
-        findings="Normal.",
-        conclusion="Normal.",
         study_date=datetime.datetime(2026, 1, 1, 10, 0, 0),
+        exams=[
+            resources.RadiologyExam(
+                exam_name="CT Brain",
+                modality_type="CT",
+                modality_subtype=None,
+                region_imaged="Head",
+                contrast_used=None,
+                procedure_loinc_code="82692-5",
+                procedure_loinc_common_name=None,
+                findings="Normal.",
+                conclusion="Normal.",
+            )
+        ],
     )
 
     bundle = generator.generate_fhir(doc)
@@ -261,7 +287,7 @@ class AbdmRadiologyReportFhirGeneratorTest(
         report.code.coding[0].display.value,
         "CT Brain",
     )
-    self.assertEqual(report.category[0].text.value, "CT")
+    self.assertEqual(report.category[1].text.value, "CT")
 
   def test_generate_fhir_missing_study_date_date_fallback(self):
     fixed_time = datetime.datetime(
@@ -280,8 +306,8 @@ class AbdmRadiologyReportFhirGeneratorTest(
         patient=patient_data,
         practitioner=None,
         service_provider=org_data,
-        exam_name="Chest X-Ray",
         study_date=None,
+        exams=[resources.RadiologyExam(exam_name="Chest X-Ray")],
     )
 
     generator = (
@@ -297,6 +323,146 @@ class AbdmRadiologyReportFhirGeneratorTest(
     expected_us = int(fixed_time.timestamp() * 1_000_000)
     self.assertEqual(comp.date.value_us, expected_us)
     self.assertEqual(comp.date.timezone, "UTC")
+
+  def test_generate_fhir_multi_region_radiology_report(self):
+    generator = (
+        abdm_radiology_report_fhir_generator.AbdmRadiologyReportFhirGenerator()
+    )
+
+    patient_data = self._create_default_patient()
+    practitioner_data = resources.Practitioner(
+        name="Dr. Smith",
+        identifiers=abdm_resources.AbdmPractitionerIdentifiers(md="MD123"),
+    )
+    org_data = self._create_default_organization()
+
+    doc = abdm_medical_documents.AbdmRadiologyReport(
+        patient=patient_data,
+        practitioner=practitioner_data,
+        service_provider=org_data,
+        study_date=datetime.datetime(2026, 1, 1, 10, 0, 0),
+        exams=[
+            resources.RadiologyExam(
+                exam_name="Thoracic spine",
+                modality_type="XR",
+                region_imaged="Thoracic spine",
+                view_type="2 Views",
+                procedure_loinc_code="37905-7",
+                procedure_loinc_common_name="XR Thoracic spine 2 Views",
+                findings=(
+                    "Multiple radiographic views demonstrate no radiographic"
+                    " evidence for acute fracture, dislocation or focal soft"
+                    " tissue abnormality."
+                ),
+                conclusion=(
+                    "No acute fracture. There is diffuse thoracic disc"
+                    " degeneration and spondylosis."
+                ),
+            ),
+            resources.RadiologyExam(
+                exam_name="Left RIBS",
+                modality_type="XR",
+                region_imaged="Ribs",
+                view_type="3 Views",
+                laterality="Left",
+                procedure_loinc_code="36314-3",
+                procedure_loinc_common_name="XR Ribs - left 3 Views",
+                findings=(
+                    "Multiple radiographic views of the ribs fail to reveal"
+                    " evidence for displaced fracture, dislocation or focal"
+                    " soft tissue pathology."
+                ),
+                conclusion=(
+                    "No evidence for a displaced fracture. Images are less"
+                    " than ideal and if there is further concern a bone scan"
+                    " might be considered."
+                ),
+            ),
+            resources.RadiologyExam(
+                exam_name="Lumbar spine",
+                modality_type="XR",
+                region_imaged="Lumbar spine",
+                view_type="3 Views",
+                procedure_loinc_code="30775-1",
+                procedure_loinc_common_name="XR Lumbar spine 3 Views",
+                findings=(
+                    "There is diffuse degenerative disc disease without"
+                    " evidence for fracture or dislocation. There is"
+                    " levoscoliosis."
+                ),
+                conclusion=(
+                    "Diffuse degenerative disc disease with levoscoliosis."
+                    " There does not appear to be substantive interval change"
+                    " from a prior study."
+                ),
+            ),
+        ],
+    )
+
+    bundle = generator.generate_fhir(doc)
+
+    generated_fhir_string = json_format.print_fhir_to_json_string(bundle)
+    generated_fhir_dict = json_format.load_json(generated_fhir_string)
+    fhir_test_utils.assert_fhir_references_valid(self, generated_fhir_dict)
+
+    observations = [
+        entry.resource.observation
+        for entry in bundle.entry
+        if entry.resource.HasField("observation")
+    ]
+    self.assertLen(observations, 3)
+
+    self.assertEqual(observations[0].code.coding[0].code.value, "37905-7")
+    self.assertEqual(observations[0].code.text.value, "Thoracic spine")
+    self.assertEqual(observations[0].body_site.text.value, "Thoracic spine")
+    self.assertEqual(
+        [c.code.coding[0].code.value for c in observations[0].component],
+        ["18782-3", "19005-8"],
+    )
+    self.assertStartsWith(
+        observations[0].component[0].value.string_value.value,
+        "Multiple radiographic views demonstrate",
+    )
+    self.assertStartsWith(
+        observations[0].component[1].value.string_value.value,
+        "No acute fracture.",
+    )
+
+    self.assertEqual(observations[1].code.coding[0].code.value, "36314-3")
+    self.assertEqual(observations[1].code.text.value, "Left RIBS")
+    self.assertEqual(observations[1].body_site.text.value, "Left Ribs")
+
+    self.assertEqual(observations[2].code.coding[0].code.value, "30775-1")
+    self.assertEqual(observations[2].code.text.value, "Lumbar spine")
+    self.assertEqual(observations[2].body_site.text.value, "Lumbar spine")
+
+    report = next(
+        entry.resource.diagnostic_report
+        for entry in bundle.entry
+        if entry.resource.HasField("diagnostic_report")
+    )
+    self.assertLen(report.result, 3)
+    self.assertEqual(
+        [r.uri.value for r in report.result],
+        [f"urn:uuid:{obs.id.value}" for obs in observations],
+    )
+    # Multi-exam report uses the generic imaging study code; per-exam
+    # procedure codes live on the Observations.
+    self.assertEqual(
+        [c.code.value for c in report.code.coding], ["18748-4"]
+    )
+    self.assertEqual(
+        report.code.text.value, "Thoracic spine, Left RIBS, Lumbar spine"
+    )
+    self.assertEqual(
+        [c.coding[0].code.value for c in report.category], ["RAD", "RX"]
+    )
+    conclusion_lines = report.conclusion.value.split("\n")
+    self.assertLen(conclusion_lines, 3)
+    self.assertStartsWith(conclusion_lines[0], "Thoracic spine: No acute")
+    self.assertStartsWith(conclusion_lines[1], "Left RIBS: No evidence")
+    self.assertStartsWith(conclusion_lines[2], "Lumbar spine: Diffuse")
+    self.assertNotIn("Findings:", report.conclusion.value)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,12 @@
+# Knowledge-base building and cloud-LLM dependencies (superset of
+# requirements-core.in; excludes Flask and Gunicorn).
+
+-r requirements-core.in
+
+google-auth==2.49.2
+google-genai==1.73.1
+litellm==1.83.14
+requests==2.33.1
+tenacity==9.1.4
+tqdm==4.67.3
+

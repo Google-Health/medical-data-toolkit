@@ -14,28 +14,33 @@
 """Prescription extractor."""
 
 import os
-from src.document_to_fhir.common import model_client
+from src.document_to_fhir.common import llm_client
 from src.document_to_fhir.common.schema import medical_documents
 from src.document_to_fhir.core.extraction import medical_extractor
 
 
 class PrescriptionExtractor(medical_extractor.MedicalExtractor):
   """Extractor for Prescriptions."""
+  # The default prompt is a suggestion. Users are advised to update the
+  # prompt based on their specific use case and performance expectations.
+  DEFAULT_PROMPT_PATH = os.path.join(
+      os.path.dirname(__file__),
+      "..",
+      "suggested_prompts",
+      "prescription.jinja2",
+  )
+
+  @classmethod
+  def get_default_prompt(cls) -> str:
+    """Returns the default Jinja2 extraction prompt text."""
+    return medical_extractor.read_prompt(cls.DEFAULT_PROMPT_PATH)
 
   def __init__(
       self,
-      client: model_client.LLMClient,
+      client: llm_client.LLMClient,
       schema: type[medical_documents.Prescription],
       prompt: str | None = None,
   ):
     if prompt is None:
-      # The default prompt is a suggestion. Users are advised to update the
-      # prompt based on their specific use case and performance expectations.
-      prompt_path = os.path.join(
-          os.path.dirname(__file__),
-          "..",
-          "suggested_prompts",
-          "prescription.jinja2",
-      )
-      prompt = medical_extractor.read_prompt(prompt_path)
+      prompt = self.get_default_prompt()
     super().__init__(client, prompt, schema)

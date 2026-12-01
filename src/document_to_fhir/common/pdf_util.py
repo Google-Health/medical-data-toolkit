@@ -33,30 +33,47 @@ _MAX_PDF_CONVERSION_WORKERS = 8
 
 
 def extract_pil_images_from_pdf(
-    file_content: bytes, target_pdf_to_image_dpi: int
+    file_content: bytes,
+    target_pdf_to_image_dpi: int,
+    *,
+    max_pages: int | None = None,
 ) -> list[Image.Image]:
   """Extracts each page of a PDF and renders it to a PIL Image.
 
   Args:
     file_content: Raw byte content of the PDF file.
     target_pdf_to_image_dpi: The target DPI for rendering PDF pages.
+    max_pages: Optional maximum allowed page count. Raises ValueError before
+      rendering any pages if the PDF exceeds this count.
 
   Returns:
     A list of PIL Image objects, one for each page.
+
+  Raises:
+    ValueError: If max_pages is non-positive or the PDF exceeds max_pages.
   """
+  if max_pages is not None and max_pages <= 0:
+    raise ValueError("max_pages must be a positive integer.")
+
   pil_images = []
   with PDFIUM_RENDERER_LOCK:
     pdf_file = pdfium.PdfDocument(file_content)
-    for page in pdf_file:
-      try:
-        pil_images.append(
-            page.render(
-                scale=target_pdf_to_image_dpi / PDFIUM_DEFAULT_DPI
-            ).to_pil()
+    try:
+      if max_pages is not None and len(pdf_file) > max_pages:
+        raise ValueError(
+            f"PDF has {len(pdf_file)} pages, exceeding max_pages={max_pages}."
         )
-      finally:
-        page.close()
-    pdf_file.close()
+      for page in pdf_file:
+        try:
+          pil_images.append(
+              page.render(
+                  scale=target_pdf_to_image_dpi / PDFIUM_DEFAULT_DPI
+              ).to_pil()
+          )
+        finally:
+          page.close()
+    finally:
+      pdf_file.close()
   return pil_images
 
 
@@ -70,20 +87,32 @@ def convert_pdf_pages_to_png_images(
     file_content: bytes,
     target_pdf_to_image_dpi: int,
     max_workers: int | None = None,
+    *,
+    max_pages: int | None = None,
 ) -> list[bytes]:
   """Converts each page of a PDF to a binary PNG image.
 
   Args:
     file_content: Raw byte content of the PDF file.
     target_pdf_to_image_dpi: The target DPI for rendering PDF pages to images.
-    max_workers: The maximum number of workers for parallel PDF conversion.
+    max_workers: Optional maximum number of workers for parallel PDF conversion.
+      Defaults to `_MAX_PDF_CONVERSION_WORKERS` when `None`; `1` converts pages
+      sequentially without creating a thread pool.
+    max_pages: Optional maximum allowed page count before rendering.
 
   Returns:
     A list of byte arrays, each representing a PNG image of a page.
+
+  Raises:
+    ValueError: If `max_workers` or `max_pages` is non-positive, or if the PDF
+      exceeds `max_pages`.
   """
+  if max_workers is not None and max_workers < 1:
+    raise ValueError("max_workers must be a positive integer.")
+
   # 1. Get the list of PIL images
   pil_images = extract_pil_images_from_pdf(
-      file_content, target_pdf_to_image_dpi
+      file_content, target_pdf_to_image_dpi, max_pages=max_pages
   )
 
   if not pil_images:
@@ -93,6 +122,8 @@ def convert_pdf_pages_to_png_images(
     max_workers = _MAX_PDF_CONVERSION_WORKERS
 
   num_workers = min(max_workers, len(pil_images))
+  if num_workers == 1:
+    return [_convert_to_png_bytes(img) for img in pil_images]
 
   with concurrent.futures.ThreadPoolExecutor(
       max_workers=num_workers

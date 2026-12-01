@@ -14,11 +14,13 @@
 """Builds a Knowledge Base for System synonyms using an LLM."""
 
 import concurrent.futures
+import json
 
 from absl import logging
 import pandas
 import tqdm.auto
 
+from src.document_to_fhir.common import llm_util
 from src.document_to_fhir.common import model_client
 from src.document_to_fhir.core.medical_coding.loinc import config
 from src.document_to_fhir.core.medical_coding.loinc.common import utils
@@ -94,9 +96,15 @@ class SystemKBBuilder:
     for attempt in range(max(1, self.max_attempts)):
       try:
         response = self.client.generate_content(contents=[prompt])
-        return utils.StringUtils.extract_json_list_from_llm_response(
-            response.text
+        synonyms = json.loads(
+            llm_util.extract_json_list_from_llm_response(response.text)
         )
+        if not isinstance(synonyms, list):
+          raise ValueError(
+              f"Expected JSON list of synonyms for system {system!r}, got"
+              f" {type(synonyms).__name__}"
+          )
+        return synonyms
       except Exception as e:  # pylint: disable=broad-exception-caught
         if attempt == max(1, self.max_attempts) - 1:
           raise

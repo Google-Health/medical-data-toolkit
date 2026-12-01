@@ -80,12 +80,30 @@ TXT file (`SubstanceVariations.txt`) that serves as the foundation for
 
 #### Running the Builders
 
-To run the builder in a standard Python environment (simulating open source):
+##### Recommended: Unified KB Builder (`build_all_kbs`)
+
+Use the unified `build_all_kbs` CLI to generate `SubstanceVariations.txt`,
+reference the 6 SNOMED Drug master `.txt` files in place, and emit a verified
+`coding_config.yaml` (deterministic — no API key required):
+
+In a standard Python environment:
 
 ```bash
 python -m venv venv
 source venv/bin/activate  # Or venv\Scripts\activate on Windows
-pip install -r src/document_to_fhir/core/medical_coding/snomed/requirements.txt
+pip install -r requirements-kb.txt
+python -m src.document_to_fhir.core.medical_coding.build_all_kbs \
+  --output_dir="/path/to/coding_kbs" \
+  --snomed_drug_dir="/path/to/snomed_drug_masters"
+```
+
+##### Single-Domain Builder CLI (`builder_main`)
+
+Use `substance_variations.builder_main` directly when customizing `--filename`:
+
+To run the builder in a standard Python environment (after installing `requirements-kb.txt` as shown above):
+
+```bash
 python -m src.document_to_fhir.core.medical_coding.snomed.drug.axes_kb.substance_variations.builder_main \
   --substance_kb_path="/path/to/SubstanceMaster.txt" \
   --generic_kb_path="/path/to/GenericMaster.txt" \
@@ -100,7 +118,6 @@ python -m src.document_to_fhir.core.medical_coding.snomed.drug.axes_kb.substance
 | `--generic_kb_path`   | (Required)                | Path to the source SNOMED Generic KB file (`GenericMaster.txt`). |
 | `--output_folder`     | (Required)                | Folder path where output CSV will be saved. |
 | `--filename`          | `SubstanceVariations.txt` | Output CSV filename. |
-| `--limit`             | `0`                       | Max number of substances to process (`0` for all). |
 
 --------------------------------------------------------------------------------
 

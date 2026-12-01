@@ -89,9 +89,41 @@ The current API is synchronous and optimized for processing small files fast.
 
 -   `src/`: Contains the source code for the server and processing logic.
     -   `rest_server.py`: The Flask entry point.
-    -   `document_to_fhir/core/`: Core logic for classification, extraction, and
-        FHIR generation.
+    -   `document_to_fhir/common/`: SDK-agnostic `LLMClient` / `MediaPart`
+        contracts (`llm_client.py`), cloud/HTTP clients (`model_client.py`),
+        shared schemas, and PDF/file utilities.
+    -   `document_to_fhir/core/`: Core logic for classification, extraction,
+        offline medical coding (`medical_coding/build_all_kbs.py`), FHIR
+        generation, and orchestration (`CompositeDocumentStandardizer`).
+-   `requirements-core.txt`, `requirements-kb.txt`, `requirements.txt`: Hashed
+    tiered dependency lockfiles for offline library runtime, KB building / cloud
+    LLMs, and the full REST server.
 -   `Dockerfile`: For containerizing the application.
+
+## Dependency Tiers
+
+All lockfiles are hash-pinned (no C-extension `stringdist` required):
+
+| Lockfile | Intended Use | Includes | Excludes |
+| :--- | :--- | :--- | :--- |
+| `requirements-core.txt` | Offline / on-device Python library runtime | Core pipeline (`pydantic`, `pypdfium2`, `pillow`, `protobuf`) + query-time LOINC/SNOMED coding (`numpy`, `pandas`, `pyyaml`) | Flask, Gunicorn, cloud/LLM/HTTP SDKs, `google-fhir-*` |
+| `requirements-kb.txt` | Offline KB building & cloud LLM backends | Superset of `requirements-core.txt` + `google-genai`, `litellm`, `google-auth`, `requests`, `tenacity`, `tqdm` | Flask, Gunicorn, `google-fhir-*` |
+| `requirements.txt` | Full REST server & Docker image | Complete server runtime (`requirements-kb.txt` + `flask`, `gunicorn`, `google-fhir-*`) | — |
+
+Install commands per tier outside Docker:
+
+```bash
+# 1. Offline / on-device Python library runtime (requires google-fhir-* for FHIR/orchestrator):
+pip install --require-hashes -r requirements-core.txt
+pip install --no-deps --ignore-requires-python google-fhir-core==0.11.0 google-fhir-r4==0.11.0
+
+# 2. Offline KB building & cloud LLM backends (omit google-fhir-* if only building KBs):
+pip install --require-hashes -r requirements-kb.txt
+pip install --no-deps --ignore-requires-python google-fhir-core==0.11.0 google-fhir-r4==0.11.0
+
+# 3. Full REST server (requirements.txt already pins google-fhir-*):
+pip install --no-deps --ignore-requires-python --require-hashes -r requirements.txt
+```
 
 ## Getting Started Locally
 
@@ -104,15 +136,84 @@ git clone https://github.com/Google-Health/medical-data-toolkit
 ```
 
 #### 2. Build Offline Knowledge Bases
-Constructing the following Knowledge Bases is required for full terminology mapping functionality:
 
-1. **LOINC (Analyte, System, Property)**: Detailed instructions can be found in the [Laboratory LOINC README](src/document_to_fhir/core/medical_coding/loinc/laboratory/README.md) and [Radiology LOINC README](src/document_to_fhir/core/medical_coding/loinc/radiology/README.md) respectively.
+Use the unified `build_all_kbs` CLI to construct any subset (or all four) of the
+LOINC and SNOMED knowledge bases and emit a verified `coding_config.yaml`:
 
-2. **SNOMED CT (Drugs and Vaccines)**: Detailed instructions can be found in [SNOMED CT Drug Mapping README](src/document_to_fhir/core/medical_coding/snomed/drug/README.md) and [SNOMED CT Vaccine Mapping README](src/document_to_fhir/core/medical_coding/snomed/vaccine/README.md) respectively.
+```bash
+pip install -r requirements-kb.txt
+python -m src.document_to_fhir.core.medical_coding.build_all_kbs \
+  --output_dir=./coding_kbs \
+  --loinc_zip=/path/to/Loinc_2.81.zip \
+  --snomed_drug_dir=/path/to/snomed_drug_masters \
+  --snomed_vaccine_csv=/path/to/snomed_vaccine_raw.csv \
+  --api_key="$API_KEY"
+```
 
-#### 3. Build the Medical Data Toolkit Container
+Pass `--skip_llm_without_api_key` to build only the deterministic domains
+(Radiology LOINC Playbook and SNOMED-CT Drug) without an API key. For full 20K
+Laboratory LOINC builds with high-output cloud models, override the conservative
+defaults (`--batch_size=5`, `--max_attempts=4`) for faster throughput and retry
+resilience—for example,
+`--max_rank=20000 --batch_size=50 --max_attempts=100 --workers=10`. For details
+on acquiring licensed terminology inputs and per-domain configuration, see:
 
-Execute from the directory containing the toolkits Dockerfile.
+1. **LOINC (Analyte, System, Property, Radiology)**: [Laboratory LOINC README](src/document_to_fhir/core/medical_coding/loinc/laboratory/README.md) and [Radiology LOINC README](src/document_to_fhir/core/medical_coding/loinc/radiology/README.md).
+2. **SNOMED CT (Drugs and Vaccines)**: [SNOMED CT Drug Mapping README](src/document_to_fhir/core/medical_coding/snomed/drug/README.md) and [SNOMED CT Vaccine Mapping README](src/document_to_fhir/core/medical_coding/snomed/vaccine/README.md).
+
+#### 3. Use Directly as a Python Library (Optional, No Server Required)
+
+To embed the pipeline directly with any `LLMClient` backend (cloud or custom
+on-device runtime) without running Flask/Docker, install the runtime lockfile
+and the `google-fhir-*` packages (required by `composite_document_standardizer`
+and the FHIR generators):
+
+```bash
+# For a custom / on-device LLMClient backend:
+pip install --require-hashes -r requirements-core.txt
+# Or, to use cloud LLM backends via model_client.create_llm_client(...), install requirements-kb.txt instead:
+# pip install --require-hashes -r requirements-kb.txt
+pip install --no-deps --ignore-requires-python google-fhir-core==0.11.0 google-fhir-r4==0.11.0
+```
+
+```python
+from src.document_to_fhir.common import llm_client
+from src.document_to_fhir.core.classification import classifier
+from src.document_to_fhir.core.medical_coding.mapper import mapper_factory
+from src.document_to_fhir.core.orchestrator import (
+    composite_document_standardizer,
+    medical_document_standardizer,
+    schema_factory,
+)
+
+# Implement llm_client.LLMClient, or import src.document_to_fhir.common.model_client
+# and call model_client.create_llm_client(...) (requires requirements-kb.txt).
+client: llm_client.LLMClient = ...
+mappers = mapper_factory.get_medical_coding_mapper_registry_from_yaml(
+    "./coding_kbs/coding_config.yaml", allow_partial=True
+)
+standardizers = {
+    doc_type: medical_document_standardizer.MedicalDocumentStandardizer(
+        extractor=cfg.instantiate_extractor(client),
+        mapper_registry=mappers,
+        fhir_generator=cfg.instantiate_fhir_generator(),
+    )
+    for doc_type, cfg in schema_factory.ABDM_DOCUMENT_TYPE_MAPPING.items()
+}
+pipeline = composite_document_standardizer.CompositeDocumentStandardizer(
+    classifier=classifier.MultiDocumentClassifier(client),
+    standardizers=standardizers,
+    config=composite_document_standardizer.CompositeStandardizerConfig(
+        max_workers=1,
+    ),
+)
+with open("sample_report.pdf", "rb") as f:
+  result = pipeline.standardize(f.read(), mime_type="application/pdf")
+```
+
+#### 4. Build the Medical Data Toolkit Container
+
+Execute from the directory containing the toolkit's Dockerfile.
 
 ```bash
 
@@ -120,7 +221,7 @@ docker build -t medical-data-toolkit-image .
 
 ```
 
-#### 4. Run the Container
+#### 5. Run the Container
 
 ```bash
 
@@ -128,7 +229,7 @@ docker run --name medical-data-toolkit-container -p 8080:8080 -d medical-data-to
 
 ```
 
-#### 5. Call the Running Container
+#### 6. Call the Running Container
 
 **Example Client Usage (Console)**
 
@@ -158,7 +259,7 @@ with requests.post(url, data=pdf_bytes) as response:
     print("Error:", response.text)
 ```
 
-#### 6. Stop the Container and Cleanup (Optional)
+#### 7. Stop the Container and Cleanup (Optional)
 
 ```bash
 

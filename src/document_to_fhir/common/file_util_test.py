@@ -18,6 +18,7 @@ from absl.testing import absltest
 
 from src.document_to_fhir.common import file_util
 
+
 flags.FLAGS.mark_as_parsed()
 
 
@@ -26,6 +27,63 @@ class FileUtilTest(absltest.TestCase):
   def setUp(self):
     super().setUp()
     self.temp_dir = self.create_tempdir()
+    # 5 dummy pages represented as byte strings
+    self.sample_images = [
+        b"page_1_data",
+        b"page_2_data",
+        b"page_3_data",
+        b"page_4_data",
+        b"page_5_data",
+    ]
+
+  def test_fetch_images_by_page_ranges(self):
+
+    # Custom page range.
+    result = file_util.fetch_images_by_page_range(
+        self.sample_images, start_page=2, end_page=4
+    )
+    self.assertLen(result, 3)
+    self.assertEqual(
+        result,
+        [b"page_2_data", b"page_3_data", b"page_4_data"],
+    )
+
+    # Empty image list.
+    with self.assertRaises(ValueError):
+      file_util.fetch_images_by_page_range(
+          [], start_page=1, end_page=0
+      )
+
+    # Slicing start_page == end_page returns exactly one page.
+    result = file_util.fetch_images_by_page_range(
+        self.sample_images, start_page=3, end_page=3
+    )
+    self.assertLen(result, 1)
+    self.assertEqual(result, [b"page_3_data"])
+
+    # 1-indexed start_page < 1 must raise ValueError.
+    with self.assertRaises(ValueError):
+      file_util.fetch_images_by_page_range(
+          self.sample_images, start_page=0, end_page=3
+      )
+
+    # end_page beyond total_pages must raise ValueError.
+    with self.assertRaises(ValueError):
+      file_util.fetch_images_by_page_range(
+          self.sample_images, start_page=1, end_page=10
+      )
+
+    # start_page > end_page should return an error.
+    with self.assertRaises(ValueError):
+      file_util.fetch_images_by_page_range(
+          self.sample_images, start_page=4, end_page=2
+      )
+
+    # start_page beyond the total number of pages should return an error.
+    with self.assertRaises(ValueError):
+      file_util.fetch_images_by_page_range(
+          self.sample_images, start_page=10, end_page=0
+      )
 
   def test_open_file_and_file_exists(self):
     test_path = os.path.join(self.temp_dir.full_path, "sample.txt")

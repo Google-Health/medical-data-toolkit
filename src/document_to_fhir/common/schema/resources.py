@@ -310,6 +310,110 @@ class LabTest(MedicalData):
       )
   )
 
+  @pydantic.field_validator('unit', mode='before')
+  @classmethod
+  def normalize_unit_whitespace(cls, raw_unit: Any) -> Any:
+    """Strips the unit and collapses internal whitespace runs to one space.
+
+    Extracted units can carry stray whitespace (e.g. "mg/dL " or a unit wrapped
+    across lines). The unit is emitted as a FHIR `code`, which rejects leading,
+    trailing, and repeated whitespace, so an unnormalized unit makes the whole
+    bundle fail JSON serialization.
+
+    Args:
+      raw_unit: The raw unit.
+
+    Returns:
+      The normalized unit, which is an empty string if the unit has no
+      non-whitespace characters. Non-string values are returned unchanged.
+    """
+    if not isinstance(raw_unit, str):
+      return raw_unit
+    return ' '.join(raw_unit.split())
+
+
+# One entry per reported exam, not per DICOM study. In FHIR R4 each exam maps
+# to an Observation; in R5 to a Procedure plus a report Composition section.
+class RadiologyExam(MedicalData):
+  """One radiology exam within a report (one examined region or procedure)."""
+
+  modality_type: Optional[str] = pydantic.Field(
+      default=None,
+      description=(
+          'Imaging modality type only (e.g., CT, MR, XR, US, MG, NM, PT, RF).'
+          ' For compound procedures like CTA, extract the base modality "CT"'
+          ' here and the technique "Angio" in modality_subtype.'
+      ),
+  )
+  modality_subtype: Optional[str] = pydantic.Field(
+      default=None,
+      description=(
+          'Imaging modality subtype or specific technique (e.g., Angio,'
+          ' Doppler, Tomosynthesis, SPECT, Portable). For example, for CTA or'
+          ' MRA, extract "Angio" here.'
+      ),
+  )
+  region_imaged: Optional[str] = pydantic.Field(
+      default=None,
+      description=(
+          'Anatomic region and specific imaging focus if present (e.g., Head,'
+          ' Chest, Spine, Cervical Spine, Thoracic Spine, Lumbar Spine, Ribs,'
+          ' Knee, Abdomen and Pelvis, Wrist). Anatomy only: put laterality in'
+          ' `laterality`.'
+      ),
+  )
+  contrast_used: Optional[str] = pydantic.Field(
+      default=None,
+      description=(
+          'Contrast administration and timing (e.g., "W contrast", "WO'
+          ' contrast", "W and WO contrast", "with IV contrast").'
+      ),
+  )
+  view_type: Optional[str] = pydantic.Field(
+      default=None,
+      description=(
+          'Radiographic view projection or view count/aggregation (e.g., "PA",'
+          ' "AP", "Lateral", "PA and Lateral", "Single view", "2 Views",'
+          ' "3 Views").'
+      ),
+  )
+  laterality: Optional[str] = pydantic.Field(
+      default=None,
+      description=(
+          'Laterality of the examined body part (Left, Right or Bilateral).'
+          ' Null if not stated.'
+      ),
+  )
+  procedure_loinc_code: Annotated[
+      Optional[str], json_schema.SkipJsonSchema()
+  ] = pydantic.Field(
+      default=None,
+      description='LOINC code for the specific imaging procedure/exam.',
+  )
+  procedure_loinc_common_name: Annotated[
+      Optional[str], json_schema.SkipJsonSchema()
+  ] = pydantic.Field(
+      default=None,
+      description='LOINC Long Common Name for the imaging procedure/exam.',
+  )
+  exam_name: str = pydantic.Field(
+      description=(
+          'Name of the examination (e.g., "CT Head and Neck WO contrast").'
+      )
+  )
+  findings: Optional[str] = pydantic.Field(
+      default=None, description='Detailed findings of the radiology exam.'
+  )
+  conclusion: Optional[str] = pydantic.Field(
+      default=None, description='Summary or clinical impression of the exam.'
+  )
+  conclusion_code: Annotated[Optional[str], json_schema.SkipJsonSchema()] = (
+      pydantic.Field(
+          default=None,
+          description='Coded conclusion (e.g. SNOMED code for the diagnosis).',
+      )
+  )
+
 
 class BasePractitionerIdentifiers(MedicalData):
   """Base represents identifiers for a practitioner."""
@@ -431,13 +535,14 @@ class Immunization(MedicalData):
           ' first dose.'
       )
   )
-  date: Optional[datetime.date] = pydantic.Field(
+  date: Optional[datetime.datetime] = pydantic.Field(
       default=None,
       description=(
-          'Date of vaccine administration, often labeled as'
-          " 'Date Given', 'Given On', 'Administered On', 'Date of"
-          " Administration', or 'Vaccination Date'. Do not confuse with"
-          " 'Due Date', 'Next Due Date', or vaccine expiration date."
+          'Date and time of vaccine administration in 24 hour format,'
+          " considering AM/PM, often labeled as 'Date Given', 'Given On',"
+          " 'Administered On', 'Date of Administration', or 'Vaccination Date'."
+          " Do not confuse with 'Due Date', 'Next Due Date', or vaccine"
+          " expiration date."
       ),
   )
   patient_type: PatientType = pydantic.Field(
@@ -448,6 +553,14 @@ class Immunization(MedicalData):
           ' age is less than 18, classify as PAEDIATRIC. If the age is not'
           ' available, classify as UNKNOWN.'
       ),
+  )
+  lot_number: Optional[str] = pydantic.Field(
+      default=None,
+      description='Lot number of the vaccine.',
+  )
+  manufacturer: Optional[str] = pydantic.Field(
+      default=None,
+      description='Manufacturer of the vaccine.',
   )
   vaccine_code: Annotated[Optional[str], json_schema.SkipJsonSchema()] = (
       pydantic.Field(default=None, description='SNOMED-CT Code of the vaccine.')
@@ -477,25 +590,38 @@ class Dosage(MedicalData):
 
   instruction: Optional[str] = pydantic.Field(
       default=None,
-      description='Timing or condition for dosage (e.g., "in the morning").',
+      description='Timing or condition for dosage (e.g., "in the morning").'
+      ' Include the frequency of the medication verbatim if present'
+      ' (e.g., "every 12 hours", "every day", "1-0-0" etc.).',
   )
   dose_value: Optional[float] = pydantic.Field(
-      default=None, description='Amount of dose.'
+      default=None, description='Prescribed dose value.'
   )
   dose_unit: Optional[str] = pydantic.Field(
-      default=None, description='Unit for dose amount (e.g., "ml", "TAB).'
+      default=None,
+      description=(
+          'Unit for dose amount (e.g., "TAB", "mL", "capsule", "mg", "drop",'
+          ' "sachet", "vial", "applicatorful" etc.).'
+      ),
   )
   frequency: Optional[int] = pydantic.Field(
       default=None,
       description=(
-          'The number of times the medication should be taken per period.'
+          'The number of times the medication should be taken per period. This'
+          ' may sometimes be expressed as a numerical 3-digit pattern e.g.,'
+          ' 0-1-0, which represents the number of times the medication should'
+          ' be taken in the first half of the day, second half of the day and'
+          ' night respectively. Extract this field to correctly reflect the'
+          ' total number of times the medication should be taken in the'
+          ' extracted period.'
       ),
   )
   frequency_period: Optional[float] = pydantic.Field(
       default=None,
       description=(
           'The period over which the medication should be taken `frequency`'
-          ' times.'
+          ' times. This is NOT the total duration over which the medication is'
+          ' prescribed.'
       ),
   )
   frequency_period_unit: Optional[str] = pydantic.Field(
@@ -597,14 +723,17 @@ class Medication(MedicalData):
   quantity_value: Optional[float] = pydantic.Field(
       default=None,
       description=(
-          'The numeric value of the quantity of medication prescribed or'
-          ' dispensed.'
+          'The total numeric value of the quantity of medication'
+          ' prescribed or dispensed, considering the entire duration of the'
+          ' course. For e.g. if a tablet is prescribed 3 times a day for 4'
+          ' days, the quantity value would be 3 x 4 = 12.'
       ),
   )
   quantity_unit: Optional[str] = pydantic.Field(
       default=None,
       description=(
-          'The unit of measurement for the quantity (e.g., "TAB", "mL").'
+          'The unit of measurement for the quantity (e.g., "TAB", "mL",'
+          ' "capsule", "mg", "drop", "sachet", "vial", "applicatorful" etc.).'
       ),
   )
 

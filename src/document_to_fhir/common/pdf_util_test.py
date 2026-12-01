@@ -13,6 +13,7 @@
 # limitations under the License.
 """Tests for pdf_util."""
 
+import concurrent.futures
 from unittest import mock
 
 from absl.testing import absltest
@@ -85,19 +86,46 @@ class PdfUtilTest(absltest.TestCase):
     self.assertEqual(images, [b"fake_png_1", b"fake_png_2"])
     mock_executor_class.assert_called_once_with(max_workers=2)
 
-  @mock.patch.object(pdf_util.concurrent.futures, "ThreadPoolExecutor")
-  def test_convert_pdf_pages_to_png_images_with_explicit_max_workers(
+  @mock.patch.object(
+      concurrent.futures, "ThreadPoolExecutor", autospec=True
+  )
+  def test_convert_pdf_pages_to_png_images_sequential_skips_thread_pool(
       self, mock_executor_class
   ):
-    mock_executor = mock_executor_class.return_value.__enter__.return_value
-    mock_executor.map.return_value = [b"fake_png_1", b"fake_png_2"]
-
     images = pdf_util.convert_pdf_pages_to_png_images(
         MINIMAL_2PAGE_PDF, 72, max_workers=1
     )
 
-    self.assertEqual(images, [b"fake_png_1", b"fake_png_2"])
-    mock_executor_class.assert_called_once_with(max_workers=1)
+    self.assertLen(images, 2)
+    self.assertTrue(images[0].startswith(b"\x89PNG\r\n\x1a\n"))
+    self.assertTrue(images[1].startswith(b"\x89PNG\r\n\x1a\n"))
+    mock_executor_class.assert_not_called()
+
+  @mock.patch.object(pdf_util, "extract_pil_images_from_pdf", autospec=True)
+  @mock.patch.object(
+      concurrent.futures, "ThreadPoolExecutor", autospec=True
+  )
+  def test_convert_pdf_pages_to_png_images_with_explicit_max_workers(
+      self, mock_executor_class, mock_extract
+  ):
+    mock_extract.return_value = [
+        Image.new("RGB", (1, 1)) for _ in range(3)
+    ]
+    mock_executor = mock_executor_class.return_value.__enter__.return_value
+    mock_executor.map.return_value = [b"fake_png_1", b"fake_png_2", b"fake_png_3"]
+
+    images = pdf_util.convert_pdf_pages_to_png_images(
+        MINIMAL_2PAGE_PDF, 72, max_workers=2
+    )
+
+    self.assertEqual(images, [b"fake_png_1", b"fake_png_2", b"fake_png_3"])
+    mock_executor_class.assert_called_once_with(max_workers=2)
+
+  def test_convert_pdf_pages_to_png_images_invalid_max_workers(self):
+    with self.assertRaisesRegex(ValueError, "max_workers"):
+      pdf_util.convert_pdf_pages_to_png_images(
+          MINIMAL_PDF, 72, max_workers=0
+      )
 
   @mock.patch.object(Image.Image, "save", autospec=True)
   def test_convert_pdf_pages_to_png_images_save_parameters(self, mock_save):
@@ -109,6 +137,22 @@ class PdfUtilTest(absltest.TestCase):
     self.assertEqual(kwargs.get("format"), "PNG")
     self.assertEqual(kwargs.get("compress_level"), 1)
     self.assertEqual(kwargs.get("optimize"), False)
+
+  def test_extract_and_convert_pdf_max_pages(self):
+    with self.assertRaisesRegex(ValueError, "exceeding max_pages=1"):
+      pdf_util.extract_pil_images_from_pdf(MINIMAL_2PAGE_PDF, 72, max_pages=1)
+    with self.assertRaisesRegex(ValueError, "exceeding max_pages=1"):
+      pdf_util.convert_pdf_pages_to_png_images(
+          MINIMAL_2PAGE_PDF, 72, max_pages=1
+      )
+    with self.assertRaisesRegex(ValueError, "positive"):
+      pdf_util.extract_pil_images_from_pdf(MINIMAL_PDF, 72, max_pages=0)
+    self.assertLen(
+        pdf_util.extract_pil_images_from_pdf(
+            MINIMAL_2PAGE_PDF, 72, max_pages=2
+        ),
+        2,
+    )
 
 
 if __name__ == "__main__":

@@ -13,41 +13,18 @@
 # limitations under the License.
 """Standardizes medical document images into structured data and FHIR."""
 
+from collections.abc import Mapping
 import time
 from typing import Any
 
 from absl import logging
-import pydantic
 
 from src.document_to_fhir.common.schema import resources
 from src.document_to_fhir.core.extraction import medical_extractor
 from src.document_to_fhir.core.fhir import fhir_generator as fhir_generator_lib
 from src.document_to_fhir.core.medical_coding.mapper import terminology_mapper
 
-
-def enrich_terminology_recursive(
-    model: Any,
-    mapper_registry: dict[
-        type[resources.MedicalData], terminology_mapper.ITerminologyMapper
-    ],
-):
-  """Walks the Pydantic tree to apply terminology mapping."""
-  if model is None:
-    return
-  if mapper_registry is None:
-    return
-  if isinstance(model, resources.MedicalData):
-    mapper = mapper_registry.get(type(model))
-    if mapper:
-      mapper.map_inplace(model)
-
-  for _, value in model:
-    if isinstance(value, list):
-      for item in value:
-        if isinstance(item, (pydantic.BaseModel, resources.MedicalData)):
-          enrich_terminology_recursive(item, mapper_registry)
-    elif isinstance(value, (pydantic.BaseModel, resources.MedicalData)):
-      enrich_terminology_recursive(value, mapper_registry)
+enrich_terminology_recursive = terminology_mapper.enrich_terminology_recursive
 
 
 class MedicalDocumentStandardizer:
@@ -57,13 +34,24 @@ class MedicalDocumentStandardizer:
       self,
       extractor: medical_extractor.MedicalExtractor,
       mapper_registry: (
-          dict[
+          Mapping[
               type[resources.MedicalData], terminology_mapper.ITerminologyMapper
           ]
           | None
       ) = None,
       fhir_generator: fhir_generator_lib.IFhirGenerator | None = None,
   ):
+    """Initializes the standardizer for a single medical document segment.
+
+    Args:
+      extractor: Extractor used to convert document images into structured
+        medical data.
+      mapper_registry: Optional mapping from MedicalData subclasses to
+        terminology mappers. When None, terminology enrichment is skipped.
+      fhir_generator: Optional FHIR generator used to convert the structured
+        medical document into a FHIR bundle. When None, FHIR generation is
+        skipped.
+    """
     self.extractor = extractor
     self.mapper_registry = mapper_registry
     self.fhir_generator = fhir_generator
@@ -88,7 +76,9 @@ class MedicalDocumentStandardizer:
 
     # 2. Terminology Enrichment.
     if self.mapper_registry:
-      enrich_terminology_recursive(medical_document, self.mapper_registry)
+      terminology_mapper.enrich_terminology_recursive(
+          medical_document, self.mapper_registry
+      )
       t2 = time.perf_counter()
       terminology_latency = (t2 - t1) * 1000
     else:

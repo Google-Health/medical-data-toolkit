@@ -16,6 +16,7 @@
 import datetime
 
 from absl.testing import absltest
+from absl.testing import parameterized
 
 from src.document_to_fhir.common.schema import resources
 
@@ -119,23 +120,119 @@ class ResourcesTest(absltest.TestCase):
     self.assertEqual(med.name, "Test")
 
   def test_immunization_date_handling(self):
-    # Valid date string
+    # Date-only string parsed as midnight datetime
     imm = resources.Immunization.model_validate(
         {"vaccine_name": "Polio", "date": "2026-06-25"}
     )
-    self.assertEqual(imm.date, datetime.date(2026, 6, 25))
+    self.assertIsInstance(imm.date, datetime.datetime)
+    self.assertEqual(imm.date, datetime.datetime(2026, 6, 25, 0, 0))
 
-    # ISO datetime string normalized to date
-    imm_iso = resources.Immunization.model_validate(
+    # UTC ISO datetime string preserves time and timezone
+    imm_utc = resources.Immunization.model_validate(
         {"vaccine_name": "Polio", "date": "2026-06-25T12:57:00Z"}
     )
-    self.assertEqual(imm_iso.date, datetime.date(2026, 6, 25))
+    self.assertEqual(
+        imm_utc.date,
+        datetime.datetime(2026, 6, 25, 12, 57, tzinfo=datetime.timezone.utc),
+    )
 
-    # Invalid date string cleared to None
+    # Offset ISO datetime string preserves time and offset
+    tz_ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+    imm_offset = resources.Immunization.model_validate(
+        {"vaccine_name": "Polio", "date": "2026-06-25T18:27:00+05:30"}
+    )
+    self.assertEqual(
+        imm_offset.date,
+        datetime.datetime(2026, 6, 25, 18, 27, tzinfo=tz_ist),
+    )
+
+    # Naive ISO datetime string
+    imm_naive = resources.Immunization.model_validate(
+        {"vaccine_name": "Polio", "date": "2026-06-25T12:57:00"}
+    )
+    self.assertEqual(imm_naive.date, datetime.datetime(2026, 6, 25, 12, 57))
+
+    # Direct datetime instance
+    dt_val = datetime.datetime(
+        2026, 6, 25, 9, 30, tzinfo=datetime.timezone.utc
+    )
+    imm_dt = resources.Immunization(
+        dosage_reason="First dose",
+        dosage="1",
+        vaccine_name="Polio",
+        date=dt_val,
+    )
+    self.assertEqual(imm_dt.date, dt_val)
+
+    # Omitted and None date
+    imm_omitted = resources.Immunization.model_validate(
+        {"vaccine_name": "Polio"}
+    )
+    self.assertIsNone(imm_omitted.date)
+
+    imm_none = resources.Immunization.model_validate(
+        {"vaccine_name": "Polio", "date": None}
+    )
+    self.assertIsNone(imm_none.date)
+
+    # Invalid datetime string cleared to None
     imm_invalid = resources.Immunization.model_validate(
         {"vaccine_name": "Polio", "date": "invalid-date"}
     )
     self.assertIsNone(imm_invalid.date)
+
+  def test_immunization_lot_number_and_manufacturer(self):
+    imm_default = resources.Immunization.model_validate(
+        {"vaccine_name": "Polio"}
+    )
+    self.assertIsNone(imm_default.lot_number)
+    self.assertIsNone(imm_default.manufacturer)
+
+    imm_none = resources.Immunization.model_validate({
+        "vaccine_name": "Polio",
+        "lot_number": None,
+        "manufacturer": None,
+    })
+    self.assertIsNone(imm_none.lot_number)
+    self.assertIsNone(imm_none.manufacturer)
+
+    imm_populated = resources.Immunization.model_validate({
+        "vaccine_name": "Covaxin",
+        "lot_number": "LOT-2026-01",
+        "manufacturer": "Bharat Biotech",
+    })
+    self.assertEqual(imm_populated.lot_number, "LOT-2026-01")
+    self.assertEqual(imm_populated.manufacturer, "Bharat Biotech")
+    self.assertEqual(imm_populated.dosage, "unknown")
+    self.assertEqual(imm_populated.dosage_reason, "")
+
+    imm_direct = resources.Immunization(
+        dosage_reason="First dose",
+        dosage="1",
+        vaccine_name="Covishield",
+        lot_number="AB1234",
+        manufacturer="Serum Institute of India",
+    )
+    self.assertEqual(imm_direct.lot_number, "AB1234")
+    self.assertEqual(imm_direct.manufacturer, "Serum Institute of India")
+
+  def test_immunization_json_schema(self):
+    schema = resources.Immunization.model_json_schema()
+    properties = schema["properties"]
+
+    self.assertIn("date", properties)
+    self.assertIn("lot_number", properties)
+    self.assertIn("manufacturer", properties)
+    self.assertNotIn("vaccine_code", properties)
+    self.assertNotIn("vaccine_code_name", properties)
+
+    self.assertNotIn("default", properties["date"])
+    self.assertNotIn("default", properties["lot_number"])
+    self.assertNotIn("default", properties["manufacturer"])
+    self.assertIn(
+        {"type": "string", "format": "date-time"},
+        properties["date"]["anyOf"],
+    )
 
   def test_medication_start_date_handling(self):
     # Valid date string
@@ -155,6 +252,42 @@ class ResourcesTest(absltest.TestCase):
         {"brand_name": "Amox", "start_date": "not-a-date"}
     )
     self.assertIsNone(med_invalid.start_date)
+
+
+class LabTestTest(parameterized.TestCase):
+
+  @parameterized.named_parameters(
+      ("clean", "mg/dL", "mg/dL"),
+      ("trailing_whitespace", "mg/dL ", "mg/dL"),
+      ("leading_whitespace", "\tmg/dL", "mg/dL"),
+      ("consecutive_spaces", "mill /  cumm", "mill / cumm"),
+      ("embedded_newline", "10^3\n /uL", "10^3 /uL"),
+      ("whitespace_only", "  ", ""),
+      ("empty", "", ""),
+  )
+  def test_unit_whitespace_is_normalized(self, unit, expected_unit):
+    lab_test = resources.LabTest(
+        core_analyte="WBC",
+        name="White Blood Cell Count",
+        result="5.5",
+        unit=unit,
+    )
+    self.assertEqual(lab_test.unit, expected_unit)
+
+  def test_unit_whitespace_is_normalized_on_model_validate(self):
+    lab_test = resources.LabTest.model_validate({
+        "core_analyte": "WBC",
+        "name": "White Blood Cell Count",
+        "result": "5.5",
+        "unit": " 10^3\n /uL ",
+    })
+    self.assertEqual(lab_test.unit, "10^3 /uL")
+
+  def test_missing_unit_stays_none(self):
+    lab_test = resources.LabTest(
+        core_analyte="WBC", name="White Blood Cell Count", result="5.5"
+    )
+    self.assertIsNone(lab_test.unit)
 
 
 if __name__ == "__main__":

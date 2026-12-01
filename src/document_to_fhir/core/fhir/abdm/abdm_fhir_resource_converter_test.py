@@ -169,6 +169,13 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
 
   def test_create_imaging_diagnostic_report(self):
     effective_dt = datatypes_pb2.DateTime(value_us=12345)
+    exam = resources.RadiologyExam(
+        exam_name="CT Brain",
+        modality_type="CT",
+        findings="Some findings",
+        conclusion="Some conclusion",
+        conclusion_code="123456",
+    )
     report_fhir = abdm_fhir_resource_converter.create_imaging_diagnostic_report(
         report_id="report-id",
         patient_uri_ref="Patient/patient-id",
@@ -176,11 +183,8 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
         organization_ref="Organization/org-id",
         encounter_uri_ref="Encounter/enc-id",
         effective_dt=effective_dt,
-        exam_name="CT Brain",
-        modality="CT",
-        findings="Some findings",
-        conclusion="Some conclusion",
-        conclusion_code="123456",
+        exams=[exam],
+        observation_refs=["Observation/obs-id"],
     )
     self.assertEqual(report_fhir.id.value, "report-id")
     self.assertEqual(
@@ -188,11 +192,20 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
         "https://nrces.in/ndhm/fhir/r4/StructureDefinition/DiagnosticReportImaging",
     )
     self.assertEqual(report_fhir.code.text.value, "CT Brain")
+    self.assertLen(report_fhir.code.coding, 1)
     self.assertEqual(
-        report_fhir.conclusion.value,
-        "Findings: Some findings\nConclusion: Some conclusion",
+        report_fhir.code.coding[0].system.value, "http://loinc.org"
     )
-    self.assertEqual(report_fhir.category[0].text.value, "CT")
+    self.assertEqual(report_fhir.code.coding[0].code.value, "18748-4")
+    self.assertEqual(
+        report_fhir.code.coding[0].display.value,
+        "Diagnostic imaging study",
+    )
+    self.assertEqual(report_fhir.conclusion.value, "Some conclusion")
+    self.assertLen(report_fhir.category, 2)
+    self.assertEqual(report_fhir.category[0].coding[0].code.value, "RAD")
+    self.assertEqual(report_fhir.category[1].coding[0].code.value, "CT")
+    self.assertEqual(report_fhir.category[1].text.value, "CT")
     self.assertEqual(
         report_fhir.conclusion_code[0].coding[0].code.value, "123456"
     )
@@ -200,8 +213,16 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
         report_fhir.conclusion_code[0].coding[0].display.value,
         "Some conclusion",
     )
+    self.assertEqual(report_fhir.result[0].uri.value, "Observation/obs-id")
 
   def test_create_imaging_diagnostic_report_with_loinc(self):
+    exam = resources.RadiologyExam(
+        exam_name="CT Brain",
+        modality_type="CT",
+        modality_subtype="Angio",
+        procedure_loinc_code="82692-5",
+        procedure_loinc_common_name="CT Head and Neck WO contrast",
+    )
     report_fhir = abdm_fhir_resource_converter.create_imaging_diagnostic_report(
         report_id="report-id",
         patient_uri_ref="Patient/patient-id",
@@ -209,11 +230,7 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
         organization_ref=None,
         encounter_uri_ref=None,
         effective_dt=None,
-        exam_name="CT Brain",
-        modality="CT",
-        modality_subtype="Angio",
-        procedure_loinc_code="82692-5",
-        procedure_loinc_common_name="CT Head and Neck WO contrast",
+        exams=[exam],
     )
     self.assertEqual(report_fhir.code.text.value, "CT Brain")
     self.assertLen(report_fhir.code.coding, 1)
@@ -225,9 +242,15 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
         report_fhir.code.coding[0].display.value,
         "CT Head and Neck WO contrast",
     )
-    self.assertEqual(report_fhir.category[0].text.value, "CT Angio")
+    self.assertEqual(report_fhir.category[1].text.value, "CT Angio")
+    self.assertEqual(report_fhir.category[1].coding[0].code.value, "CT")
 
   def test_create_imaging_diagnostic_report_with_loinc_no_exam_name(self):
+    exam = resources.RadiologyExam(
+        exam_name="",
+        procedure_loinc_code="82692-5",
+        procedure_loinc_common_name="CT Head and Neck WO contrast",
+    )
     report_fhir = abdm_fhir_resource_converter.create_imaging_diagnostic_report(
         report_id="report-id",
         patient_uri_ref="Patient/patient-id",
@@ -235,9 +258,7 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
         organization_ref=None,
         encounter_uri_ref=None,
         effective_dt=None,
-        exam_name="",
-        procedure_loinc_code="82692-5",
-        procedure_loinc_common_name="CT Head and Neck WO contrast",
+        exams=[exam],
     )
     self.assertEqual(
         report_fhir.code.text.value, "CT Head and Neck WO contrast"
@@ -253,6 +274,11 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
     )
 
   def test_create_imaging_diagnostic_report_with_loinc_no_common_name(self):
+    exam = resources.RadiologyExam(
+        exam_name="CT Brain",
+        procedure_loinc_code="82692-5",
+        procedure_loinc_common_name=None,
+    )
     report_fhir = abdm_fhir_resource_converter.create_imaging_diagnostic_report(
         report_id="report-id",
         patient_uri_ref="Patient/patient-id",
@@ -260,9 +286,7 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
         organization_ref=None,
         encounter_uri_ref=None,
         effective_dt=None,
-        exam_name="CT Brain",
-        procedure_loinc_code="82692-5",
-        procedure_loinc_common_name=None,
+        exams=[exam],
     )
     self.assertEqual(report_fhir.code.text.value, "CT Brain")
     self.assertLen(report_fhir.code.coding, 1)
@@ -276,6 +300,11 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
     )
 
   def test_create_imaging_diagnostic_report_with_loinc_only_code(self):
+    exam = resources.RadiologyExam(
+        exam_name="",
+        procedure_loinc_code="82692-5",
+        procedure_loinc_common_name=None,
+    )
     report_fhir = abdm_fhir_resource_converter.create_imaging_diagnostic_report(
         report_id="report-id",
         patient_uri_ref="Patient/patient-id",
@@ -283,9 +312,7 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
         organization_ref=None,
         encounter_uri_ref=None,
         effective_dt=None,
-        exam_name="",
-        procedure_loinc_code="82692-5",
-        procedure_loinc_common_name=None,
+        exams=[exam],
     )
     self.assertFalse(report_fhir.code.HasField("text"))
     self.assertLen(report_fhir.code.coding, 1)
@@ -295,7 +322,32 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
     self.assertEqual(report_fhir.code.coding[0].code.value, "82692-5")
     self.assertFalse(report_fhir.code.coding[0].HasField("display"))
 
+  def test_create_imaging_diagnostic_report_empty_exam_and_loinc(self):
+    report_fhir = abdm_fhir_resource_converter.create_imaging_diagnostic_report(
+        report_id="report-id",
+        patient_uri_ref="Patient/patient-id",
+        practitioner_ref=None,
+        organization_ref=None,
+        encounter_uri_ref=None,
+        effective_dt=None,
+        exams=[resources.RadiologyExam(exam_name="")],
+    )
+    self.assertEqual(report_fhir.code.text.value, "Diagnostic imaging study")
+    self.assertLen(report_fhir.code.coding, 1)
+    self.assertEqual(
+        report_fhir.code.coding[0].system.value, "http://loinc.org"
+    )
+    self.assertEqual(report_fhir.code.coding[0].code.value, "18748-4")
+    self.assertEqual(
+        report_fhir.code.coding[0].display.value,
+        "Diagnostic imaging study",
+    )
+
   def test_create_imaging_diagnostic_report_no_modality(self):
+    exam = resources.RadiologyExam(
+        exam_name="CT Brain",
+        modality_type=None,
+    )
     report_fhir = abdm_fhir_resource_converter.create_imaging_diagnostic_report(
         report_id="report-id",
         patient_uri_ref="Patient/patient-id",
@@ -303,12 +355,65 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
         organization_ref="Organization/org-id",
         encounter_uri_ref="Encounter/enc-id",
         effective_dt=None,
-        exam_name="CT Brain",
-        modality=None,
+        exams=[exam],
     )
     self.assertLen(report_fhir.category, 1)
-    self.assertEqual(report_fhir.category[0].coding[0].code.value, "721981007")
+    self.assertEqual(report_fhir.category[0].coding[0].code.value, "RAD")
     self.assertFalse(report_fhir.category[0].HasField("text"))
+    self.assertEqual(report_fhir.conclusion.value, "NA")
+
+  def test_create_imaging_diagnostic_report_multiple_exams(self):
+    exams = [
+        resources.RadiologyExam(
+            exam_name="Thoracic spine",
+            modality_type="XR",
+            procedure_loinc_code="37905-7",
+            findings="No acute fracture.",
+            conclusion="Disc degeneration.",
+        ),
+        resources.RadiologyExam(
+            exam_name="Left RIBS",
+            modality_type="X-Ray",
+            procedure_loinc_code="36314-3",
+            findings="No displaced fracture.",
+        ),
+        resources.RadiologyExam(
+            exam_name="Head",
+            modality_type="MG",
+            conclusion="Normal.",
+        ),
+    ]
+    report_fhir = abdm_fhir_resource_converter.create_imaging_diagnostic_report(
+        report_id="report-id",
+        patient_uri_ref="Patient/patient-id",
+        practitioner_ref=None,
+        organization_ref=None,
+        encounter_uri_ref=None,
+        effective_dt=None,
+        exams=exams,
+    )
+    # Different procedures cannot share one CodeableConcept, so the report
+    # uses the generic imaging study LOINC code.
+    self.assertLen(report_fhir.code.coding, 1)
+    self.assertEqual(report_fhir.code.coding[0].code.value, "18748-4")
+    self.assertEqual(
+        report_fhir.code.text.value, "Thoracic spine, Left RIBS, Head"
+    )
+    # Radiology + one category per distinct normalized modality ("XR" and
+    # "X-Ray" collapse into a single v2-0074 RX entry).
+    self.assertEqual(
+        [c.text.value for c in report_fhir.category],
+        ["", "XR", "MG"],
+    )
+    self.assertEqual(report_fhir.category[1].coding[0].code.value, "RX")
+    self.assertEmpty(report_fhir.category[2].coding)
+    # Impressions per exam, with findings when the impression is absent.
+    self.assertEqual(
+        report_fhir.conclusion.value,
+        "Thoracic spine: Disc degeneration.\n"
+        "Left RIBS: Findings: No displaced fracture.\n"
+        "Head: Normal.",
+    )
 
   @parameterized.named_parameters(
       (
@@ -340,9 +445,281 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
         organization_ref=None,
         encounter_uri_ref=None,
         effective_dt=effective_dt,
-        exam_name="CT Brain",
+        exams=[resources.RadiologyExam(exam_name="CT Brain")],
     )
     self.assertEqual(report_fhir.issued.precision, expected_instant_precision)
+
+  def test_create_radiology_exam_observation(self):
+    effective_dt = datatypes_pb2.DateTime(value_us=12345)
+    exam = resources.RadiologyExam(
+        exam_name="Left RIBS",
+        modality_type="XR",
+        region_imaged="Ribs",
+        view_type="3 Views",
+        laterality="Left",
+        findings="No evidence for displaced fracture.",
+        conclusion="No displaced fracture.",
+        procedure_loinc_code="36314-3",
+        procedure_loinc_common_name="XR Ribs - left 3 Views",
+    )
+    obs_fhir = abdm_fhir_resource_converter.create_radiology_exam_observation(
+        exam=exam,
+        observation_id="obs-ribs-1",
+        patient_uri_ref="urn:uuid:patient-id",
+        effective_dt=effective_dt,
+        practitioner_ref="urn:uuid:prac-id",
+        organization_ref="urn:uuid:org-id",
+    )
+    self.assertEqual(obs_fhir.id.value, "obs-ribs-1")
+    self.assertEqual(
+        obs_fhir.meta.profile[0].value,
+        "https://nrces.in/ndhm/fhir/r4/StructureDefinition/Observation",
+    )
+    self.assertEqual(obs_fhir.category[0].coding[0].code.value, "imaging")
+    self.assertEqual(obs_fhir.code.coding[0].system.value, "http://loinc.org")
+    self.assertEqual(obs_fhir.code.coding[0].code.value, "36314-3")
+    self.assertEqual(
+        obs_fhir.code.coding[0].display.value, "XR Ribs - left 3 Views"
+    )
+    self.assertEqual(obs_fhir.code.text.value, "Left RIBS")
+    self.assertEqual(obs_fhir.body_site.text.value, "Left Ribs")
+    self.assertFalse(obs_fhir.HasField("value"))
+    self.assertLen(obs_fhir.component, 2)
+    self.assertEqual(
+        obs_fhir.component[0].code.coding[0].code.value, "18782-3"
+    )
+    self.assertEqual(
+        obs_fhir.component[0].value.string_value.value,
+        "No evidence for displaced fracture.",
+    )
+    self.assertEqual(
+        obs_fhir.component[1].code.coding[0].code.value, "19005-8"
+    )
+    self.assertEqual(
+        obs_fhir.component[1].value.string_value.value,
+        "No displaced fracture.",
+    )
+
+  def test_create_radiology_exam_observation_without_impression(self):
+    exam = resources.RadiologyExam(
+        exam_name="Chest X-Ray", findings="Clear lungs."
+    )
+    obs_fhir = abdm_fhir_resource_converter.create_radiology_exam_observation(
+        exam=exam,
+        observation_id="obs-1",
+        patient_uri_ref="urn:uuid:patient-id",
+        effective_dt=None,
+    )
+    self.assertLen(obs_fhir.component, 1)
+    self.assertEqual(
+        obs_fhir.component[0].code.coding[0].code.value, "18782-3"
+    )
+    self.assertEmpty(obs_fhir.code.coding)
+    self.assertEqual(obs_fhir.code.text.value, "Chest X-Ray")
+
+  def test_create_radiology_code_fallbacks_when_empty(self):
+    report_fhir = abdm_fhir_resource_converter.create_imaging_diagnostic_report(
+        report_id="report-empty",
+        patient_uri_ref="Patient/patient-id",
+        practitioner_ref=None,
+        organization_ref=None,
+        encounter_uri_ref=None,
+        effective_dt=None,
+        exams=[],
+    )
+    self.assertEqual(report_fhir.code.coding[0].code.value, "18748-4")
+    self.assertEqual(report_fhir.code.text.value, "Diagnostic imaging study")
+
+    blank_exam = resources.RadiologyExam(exam_name="")
+    single_blank_report = (
+        abdm_fhir_resource_converter.create_imaging_diagnostic_report(
+            report_id="report-blank-exam",
+            patient_uri_ref="Patient/patient-id",
+            practitioner_ref=None,
+            organization_ref=None,
+            encounter_uri_ref=None,
+            effective_dt=None,
+            exams=[blank_exam],
+        )
+    )
+    self.assertEqual(single_blank_report.code.coding[0].code.value, "18748-4")
+    self.assertEqual(
+        single_blank_report.code.text.value, "Diagnostic imaging study"
+    )
+
+    obs_fhir = abdm_fhir_resource_converter.create_radiology_exam_observation(
+        exam=blank_exam,
+        observation_id="obs-blank",
+        patient_uri_ref="urn:uuid:patient-id",
+        effective_dt=None,
+    )
+    self.assertEmpty(obs_fhir.code.coding)
+    self.assertEqual(obs_fhir.code.text.value, "Diagnostic imaging study")
+
+  def test_create_radiology_exam_observation_missing_exam(self):
+    with self.assertRaisesRegex(ValueError, "RadiologyExam cannot be None"):
+      abdm_fhir_resource_converter.create_radiology_exam_observation(
+          exam=None,
+          observation_id="obs-none",
+          patient_uri_ref="urn:uuid:patient-id",
+          effective_dt=None,
+      )
+
+  @parameterized.named_parameters(
+      ("unspecified_with_region", "Ribs", "Unspecified", "Ribs"),
+      ("laterality_already_in_region", "left ribs", "Left", "left ribs"),
+      (
+          "laterality_substring_not_whole_word",
+          "Cleft palate",
+          "Left",
+          "Left Cleft palate",
+      ),
+  )
+  def test_create_radiology_exam_observation_body_site_hygiene(
+      self, region_imaged, laterality, expected_body_site
+  ):
+    exam = resources.RadiologyExam(
+        exam_name="XR Exam",
+        region_imaged=region_imaged,
+        laterality=laterality,
+    )
+    obs_fhir = abdm_fhir_resource_converter.create_radiology_exam_observation(
+        exam=exam,
+        observation_id="obs-site",
+        patient_uri_ref="urn:uuid:patient-id",
+        effective_dt=None,
+    )
+    self.assertEqual(obs_fhir.body_site.text.value, expected_body_site)
+
+  def test_create_radiology_exam_observation_omits_unspecified_body_site(self):
+    exam = resources.RadiologyExam(
+        exam_name="XR Exam",
+        region_imaged=None,
+        laterality="unspecified",
+    )
+    obs_fhir = abdm_fhir_resource_converter.create_radiology_exam_observation(
+        exam=exam,
+        observation_id="obs-site",
+        patient_uri_ref="urn:uuid:patient-id",
+        effective_dt=None,
+    )
+    self.assertFalse(obs_fhir.HasField("body_site"))
+
+  def test_create_radiology_whitespace_only_fields_use_fallbacks(self):
+    whitespace_exam = resources.RadiologyExam(
+        exam_name="   ",
+        modality_type="  ",
+        modality_subtype="\t",
+        region_imaged=" ",
+        laterality="  ",
+        findings=" \n ",
+        conclusion="   ",
+        conclusion_code="  ",
+        procedure_loinc_code="  ",
+        procedure_loinc_common_name="  ",
+    )
+    obs_fhir = abdm_fhir_resource_converter.create_radiology_exam_observation(
+        exam=whitespace_exam,
+        observation_id="obs-ws",
+        patient_uri_ref="urn:uuid:patient-id",
+        effective_dt=None,
+    )
+    self.assertEmpty(obs_fhir.code.coding)
+    self.assertEqual(obs_fhir.code.text.value, "Diagnostic imaging study")
+    self.assertFalse(obs_fhir.HasField("body_site"))
+    self.assertEmpty(obs_fhir.component)
+
+    report_fhir = abdm_fhir_resource_converter.create_imaging_diagnostic_report(
+        report_id="report-ws",
+        patient_uri_ref="Patient/patient-id",
+        practitioner_ref=None,
+        organization_ref=None,
+        encounter_uri_ref=None,
+        effective_dt=None,
+        exams=[whitespace_exam],
+    )
+    self.assertEqual(report_fhir.code.coding[0].code.value, "18748-4")
+    self.assertEqual(report_fhir.code.text.value, "Diagnostic imaging study")
+    self.assertLen(report_fhir.category, 1)
+    self.assertEqual(report_fhir.category[0].coding[0].code.value, "RAD")
+    self.assertEqual(report_fhir.conclusion.value, "NA")
+    self.assertEmpty(report_fhir.conclusion_code)
+
+    coded_ws_conclusion_exam = resources.RadiologyExam(
+        exam_name="CT Brain",
+        conclusion="   ",
+        conclusion_code=" 386661006 ",
+    )
+    coded_report = (
+        abdm_fhir_resource_converter.create_imaging_diagnostic_report(
+            report_id="report-coded-ws",
+            patient_uri_ref="Patient/patient-id",
+            practitioner_ref=None,
+            organization_ref=None,
+            encounter_uri_ref=None,
+            effective_dt=None,
+            exams=[coded_ws_conclusion_exam],
+        )
+    )
+    self.assertLen(coded_report.conclusion_code, 1)
+    self.assertEqual(
+        coded_report.conclusion_code[0].coding[0].code.value, "386661006"
+    )
+    self.assertEqual(
+        coded_report.conclusion_code[0].coding[0].display.value,
+        "Coded Conclusion",
+    )
+
+  def test_create_imaging_diagnostic_report_deduplicates_v2_0074_modalities(
+      self,
+  ):
+    exams = [
+        resources.RadiologyExam(
+            exam_name="CTA Brain",
+            modality_type="CT",
+            modality_subtype="Angio",
+            conclusion="Normal CTA.",
+        ),
+        resources.RadiologyExam(
+            exam_name="CT Brain",
+            modality_type="CT",
+            modality_subtype=None,
+            conclusion="Normal CT.",
+        ),
+        resources.RadiologyExam(
+            exam_name="CTA Neck",
+            modality_type="CTA",
+            modality_subtype=None,
+            conclusion="Normal CTA Neck.",
+        ),
+        resources.RadiologyExam(
+            exam_name="Vascular Doppler",
+            modality_type="Doppler",
+            modality_subtype=None,
+            conclusion="Normal Doppler.",
+        ),
+        resources.RadiologyExam(
+            exam_name="Carotid Doppler",
+            modality_type=None,
+            modality_subtype="doppler",
+            conclusion="Normal Carotid Doppler.",
+        ),
+    ]
+    report_fhir = abdm_fhir_resource_converter.create_imaging_diagnostic_report(
+        report_id="report-dedup",
+        patient_uri_ref="Patient/patient-id",
+        practitioner_ref=None,
+        organization_ref=None,
+        encounter_uri_ref=None,
+        effective_dt=None,
+        exams=exams,
+    )
+    self.assertLen(report_fhir.category, 3)
+    self.assertEqual(report_fhir.category[0].coding[0].code.value, "RAD")
+    self.assertEqual(report_fhir.category[1].coding[0].code.value, "CT")
+    self.assertEqual(report_fhir.category[1].text.value, "CT Angio")
+    self.assertEmpty(report_fhir.category[2].coding)
+    self.assertEqual(report_fhir.category[2].text.value, "Doppler")
 
   @parameterized.named_parameters(
       (
@@ -640,9 +1017,15 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
 
   def test_create_immunization_full_fields(self):
     immunization = resources.Immunization(
+        dosage_reason="First dose",
         dosage="1",
         vaccine_name="Covaxin",
-        date=datetime.date(2026, 1, 15),
+        date=datetime.datetime(
+            2026, 1, 15, 14, 30, tzinfo=datetime.timezone.utc
+        ),
+        patient_type=resources.PatientType.ADULT,
+        lot_number="LOT-2026-A1",
+        manufacturer="Bharat Biotech",
         vaccine_code="1119349007",
         vaccine_code_name="Severe acute respiratory syndrome coronavirus 2 antigen",
     )
@@ -692,18 +1075,25 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
         imm.vaccine_code.text.value,
         "Severe acute respiratory syndrome coronavirus 2 antigen",
     )
+    self.assertEqual(imm.lot_number.value, "LOT-2026-A1")
+    self.assertEqual(imm.manufacturer.display.value, "Bharat Biotech")
     self.assertTrue(imm.occurrence.HasField("date_time"))
     expected_us = int(
-        datetime.datetime(2026, 1, 15, tzinfo=datetime.timezone.utc).timestamp()
+        datetime.datetime(
+            2026, 1, 15, 14, 30, tzinfo=datetime.timezone.utc
+        ).timestamp()
         * 1000000
     )
     self.assertEqual(imm.occurrence.date_time.value_us, expected_us)
+    self.assertEqual(imm.occurrence.date_time.timezone, "UTC")
 
   def test_create_immunization_name_only_no_code(self):
     immunization = resources.Immunization(
         dosage="1",
         vaccine_name="BCG Vaccine",
-        date=datetime.date(2026, 1, 15),
+        date=datetime.datetime(
+            2026, 1, 15, 10, 0, tzinfo=datetime.timezone.utc
+        ),
     )
     imm = abdm_fhir_resource_converter.create_immunization(
         immunization=immunization,
@@ -715,6 +1105,76 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
     self.assertFalse(imm.primary_source.value)
     self.assertEmpty(imm.performer)
     self.assertFalse(imm.HasField("encounter"))
+    self.assertFalse(imm.HasField("lot_number"))
+    self.assertFalse(imm.HasField("manufacturer"))
+
+  def test_create_immunization_datetime_with_timezone_offset(self):
+    tz_ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+    immunization = resources.Immunization(
+        dosage="1",
+        vaccine_name="Covaxin",
+        date=datetime.datetime(2026, 6, 25, 18, 27, tzinfo=tz_ist),
+    )
+    imm = abdm_fhir_resource_converter.create_immunization(
+        immunization=immunization,
+        immunization_id="imm-id",
+        patient_uri_ref="urn:uuid:patient-id",
+    )
+    expected_us = int(
+        datetime.datetime(
+            2026, 6, 25, 12, 57, tzinfo=datetime.timezone.utc
+        ).timestamp()
+        * 1000000
+    )
+    self.assertEqual(imm.occurrence.date_time.value_us, expected_us)
+    self.assertEqual(imm.occurrence.date_time.timezone, "UTC")
+
+  def test_create_immunization_naive_datetime(self):
+    immunization = resources.Immunization(
+        dosage="1",
+        vaccine_name="Covaxin",
+        date=datetime.datetime(2026, 6, 25, 9, 15),
+    )
+    imm = abdm_fhir_resource_converter.create_immunization(
+        immunization=immunization,
+        immunization_id="imm-id",
+        patient_uri_ref="urn:uuid:patient-id",
+    )
+    expected_us = int(
+        datetime.datetime(
+            2026, 6, 25, 9, 15, tzinfo=datetime.timezone.utc
+        ).timestamp()
+        * 1000000
+    )
+    self.assertEqual(imm.occurrence.date_time.value_us, expected_us)
+    self.assertEqual(imm.occurrence.date_time.timezone, "UTC")
+
+  def test_create_immunization_lot_number_and_manufacturer_whitespace(self):
+    imm_blank = abdm_fhir_resource_converter.create_immunization(
+        immunization=resources.Immunization(
+            dosage="1",
+            vaccine_name="Covaxin",
+            lot_number="   ",
+            manufacturer="",
+        ),
+        immunization_id="imm-id",
+        patient_uri_ref="urn:uuid:patient-id",
+    )
+    self.assertFalse(imm_blank.HasField("lot_number"))
+    self.assertFalse(imm_blank.HasField("manufacturer"))
+
+    imm_trimmed = abdm_fhir_resource_converter.create_immunization(
+        immunization=resources.Immunization(
+            dosage="1",
+            vaccine_name="Covaxin",
+            lot_number="  LOT-99  ",
+            manufacturer="  ZOTA  ",
+        ),
+        immunization_id="imm-id",
+        patient_uri_ref="urn:uuid:patient-id",
+    )
+    self.assertEqual(imm_trimmed.lot_number.value, "LOT-99")
+    self.assertEqual(imm_trimmed.manufacturer.display.value, "ZOTA")
 
   def test_create_immunization_missing_immunization(self):
     with self.assertRaises(ValueError):
@@ -726,19 +1186,26 @@ class AbdmFhirResourceConverterTest(parameterized.TestCase):
     immunization = resources.Immunization(
         dosage="1",
         vaccine_name="Covishield",
-        date=datetime.date(2026, 1, 1),
+        date=datetime.datetime(
+            2026, 1, 1, 9, 0, tzinfo=datetime.timezone.utc
+        ),
     )
-    custom_dt = datetime.datetime(
-        2026, 2, 1, 10, 30, tzinfo=datetime.timezone.utc
-    )
+    tz_ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+    custom_dt = datetime.datetime(2026, 2, 1, 16, 0, tzinfo=tz_ist)
     imm = abdm_fhir_resource_converter.create_immunization(
         immunization=immunization,
         immunization_id="imm-id",
         patient_uri_ref="urn:uuid:patient-id",
         occurrence_date=custom_dt,
     )
-    expected_us = int(custom_dt.timestamp() * 1000000)
+    expected_us = int(
+        datetime.datetime(
+            2026, 2, 1, 10, 30, tzinfo=datetime.timezone.utc
+        ).timestamp()
+        * 1000000
+    )
     self.assertEqual(imm.occurrence.date_time.value_us, expected_us)
+    self.assertEqual(imm.occurrence.date_time.timezone, "UTC")
 
   def test_create_immunization_occurrence_date_date_override(self):
     immunization = resources.Immunization(

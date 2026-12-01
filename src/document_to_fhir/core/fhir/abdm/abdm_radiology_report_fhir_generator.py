@@ -24,6 +24,7 @@ from google.fhir.r4.proto.core.resources import bundle_and_contained_resource_pb
 from google.fhir.r4.proto.core.resources import composition_pb2
 from google.fhir.r4.proto.core.resources import diagnostic_report_pb2
 from google.fhir.r4.proto.core.resources import encounter_pb2
+from google.fhir.r4.proto.core.resources import observation_pb2
 from google.fhir.r4.proto.core.resources import organization_pb2
 from google.fhir.r4.proto.core.resources import patient_pb2
 from google.fhir.r4.proto.core.resources import practitioner_pb2
@@ -46,6 +47,7 @@ class AbdmRadiologyReportFhirGenerator(fhir_generator.IFhirGenerator):
       practitioner_pb2.Practitioner: "practitioner",
       organization_pb2.Organization: "organization",
       encounter_pb2.Encounter: "encounter",
+      observation_pb2.Observation: "observation",
       diagnostic_report_pb2.DiagnosticReport: "diagnostic_report",
       composition_pb2.Composition: "composition",
   }
@@ -109,6 +111,21 @@ class AbdmRadiologyReportFhirGenerator(fhir_generator.IFhirGenerator):
     )
     encounter_ref = f"urn:uuid:{encounter.id.value}"
 
+    observations = []
+    observation_refs = []
+    for exam in radiology_report.exams:
+      obs_id = str(uuid.uuid4())
+      observation_refs.append(f"urn:uuid:{obs_id}")
+      observation = resource_converter.create_radiology_exam_observation(
+          exam=exam,
+          observation_id=obs_id,
+          patient_uri_ref=patient_ref,
+          effective_dt=study_dt,
+          practitioner_ref=practitioner_ref,
+          organization_ref=organization_ref,
+      )
+      observations.append(observation)
+
     # Create Diagnostic Report
     report_id = str(uuid.uuid4())
     report = resource_converter.create_imaging_diagnostic_report(
@@ -118,14 +135,8 @@ class AbdmRadiologyReportFhirGenerator(fhir_generator.IFhirGenerator):
         organization_ref=organization_ref,
         encounter_uri_ref=encounter_ref,
         effective_dt=study_dt,
-        exam_name=radiology_report.exam_name,
-        modality=radiology_report.modality_type,
-        findings=radiology_report.findings,
-        conclusion=radiology_report.conclusion,
-        conclusion_code=radiology_report.conclusion_code,
-        modality_subtype=radiology_report.modality_subtype,
-        procedure_loinc_code=radiology_report.procedure_loinc_code,
-        procedure_loinc_common_name=radiology_report.procedure_loinc_common_name,
+        exams=radiology_report.exams,
+        observation_refs=observation_refs,
     )
 
     # Create Composition
@@ -186,6 +197,7 @@ class AbdmRadiologyReportFhirGenerator(fhir_generator.IFhirGenerator):
       ordered_resources.insert(2, practitioner)
     if organization:
       ordered_resources.insert(3, organization)
+    ordered_resources.extend(observations)
     ordered_resources.append(report)
 
     return self._create_bundle(ordered_resources)

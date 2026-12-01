@@ -25,6 +25,9 @@ COL_PREFERRED_NAME = "PreferredName"
 COL_RPID = "RPID"
 COL_LONG_NAME = "LongName"
 
+# Master LOINC table (LoincTable.csv) column with related names and synonyms.
+COL_RELATED_NAMES = "RELATEDNAMES2"
+
 # Official RSNA Part Type Names from LoincRsnaRadiologyPlaybook.csv
 PART_TYPE_MODALITY_TYPE = "Rad.Modality.Modality Type"
 PART_TYPE_MODALITY_SUBTYPE = "Rad.Modality.Modality Subtype"
@@ -57,6 +60,10 @@ FIELD_LATERALITY = "LATERALITY"
 FIELD_COMMON_TEST_RANK = "COMMON_TEST_RANK"
 FIELD_RPID = "RPID"
 FIELD_SEARCH_TEXT = "SEARCH_TEXT"
+# LOINC RELATEDNAMES2 of the code (e.g. "Dorsal spine; T-spine; Thorax").
+FIELD_RELATED_NAMES = "RELATED_NAMES"
+# RSNA "Region Imaged" part alone (e.g. "Head" for region "Head Brain").
+FIELD_REGION_GROUP = "REGION_GROUP"
 
 INDEX_FIELDNAMES = (
     FIELD_LOINC_NUM,
@@ -70,4 +77,6 @@ INDEX_FIELDNAMES = (
     FIELD_COMMON_TEST_RANK,
     FIELD_RPID,
     FIELD_SEARCH_TEXT,
+    FIELD_RELATED_NAMES,
+    FIELD_REGION_GROUP,
 )

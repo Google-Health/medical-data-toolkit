@@ -136,6 +136,53 @@ class RsnaPlaybookBuilderTest(parameterized.TestCase):
     self.assertLen(processed, 1)
     self.assertEqual(processed[0][config.FIELD_LOINC_NUM], "24627-2")
 
+  def test_process_official_playbook_table_adds_related_names_and_group(self):
+    rows = [
+        _make_playbook_row("30657-1", config.PART_TYPE_MODALITY_TYPE, "MR"),
+        _make_playbook_row("30657-1", config.PART_TYPE_REGION_IMAGED, "Head"),
+        _make_playbook_row("30657-1", config.PART_TYPE_IMAGING_FOCUS, "Brain"),
+        _make_playbook_row("24627-2", config.PART_TYPE_MODALITY_TYPE, "XR"),
+    ]
+
+    processed = self.builder.process_official_playbook_table(
+        rows, related_names_map={"30657-1": "Cerebral; Cranial"}
+    )
+
+    records = {r[config.FIELD_LOINC_NUM]: r for r in processed}
+    brain = records["30657-1"]
+    self.assertEqual(brain[config.FIELD_REGION_IMAGED], "Head Brain")
+    self.assertEqual(brain[config.FIELD_REGION_GROUP], "Head")
+    self.assertEqual(brain[config.FIELD_RELATED_NAMES], "Cerebral; Cranial")
+    self.assertEqual(records["24627-2"][config.FIELD_REGION_GROUP], "")
+    self.assertEqual(records["24627-2"][config.FIELD_RELATED_NAMES], "")
+
+  def test_parse_master_table(self):
+    rows = [
+        {
+            config.FIELD_LOINC_NUM: "24627-2",
+            config.FIELD_COMMON_TEST_RANK: "5",
+            config.COL_RELATED_NAMES: "CXR; Thorax",
+        },
+        {
+            config.COL_LOINC_NUMBER: "30932-8",
+            config.FIELD_COMMON_TEST_RANK: "",
+            config.COL_RELATED_NAMES: "CAT scan",
+        },
+        {
+            config.FIELD_LOINC_NUM: "99999-9",
+            config.FIELD_COMMON_TEST_RANK: "0",
+            config.COL_RELATED_NAMES: "",
+        },
+        {config.FIELD_LOINC_NUM: "", config.FIELD_COMMON_TEST_RANK: "7"},
+    ]
+
+    ranks, related_names = builder.parse_master_table(rows)
+
+    self.assertEqual(ranks, {"24627-2": 5, "99999-9": 0})
+    self.assertEqual(
+        related_names, {"24627-2": "CXR; Thorax", "30932-8": "CAT scan"}
+    )
+
   @parameterized.named_parameters(
       dict(
           testcase_name="extracts_modality_subtype_angio",

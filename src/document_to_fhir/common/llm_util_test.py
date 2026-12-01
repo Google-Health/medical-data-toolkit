@@ -60,6 +60,15 @@ class LlmUtilTest(parameterized.TestCase):
     ):
       llm_util.extract_json_from_llm_response(raw_text)
 
+  def test_extract_json_from_llm_response_non_raising_fallback(self):
+    """Tests non-raising fallback when brackets are missing."""
+    self.assertEqual(
+        llm_util.extract_json_from_llm_response(
+            '  No JSON here.  ', raise_on_missing=False
+        ),
+        'No JSON here.',
+    )
+
   @parameterized.named_parameters(
       (
           'list_success',

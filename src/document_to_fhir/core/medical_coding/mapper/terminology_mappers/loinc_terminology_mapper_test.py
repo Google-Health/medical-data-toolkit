@@ -55,17 +55,37 @@ class LoincTerminologyMapperTest(absltest.TestCase):
 
   def test_map_radiology_report_rsna_matching(self):
     report = medical_documents.RadiologyReport(
+        patient=resources.Patient(name="John Doe"),
+        exams=[
+            resources.RadiologyExam(
+                exam_name="CT Chest with contrast",
+                modality_type="CT",
+                region_imaged="Chest",
+                contrast_used="W contrast",
+                findings="Lungs are clear without focal consolidation.",
+                conclusion="Normal CT examination of the chest.",
+            )
+        ],
+    )
+    self.mapper.map_inplace(report)
+
+    self.assertEqual(report.exams[0].procedure_loinc_code, "30932-8")
+
+  def test_map_radiology_exam_rsna_matching(self):
+    exam = resources.RadiologyExam(
         exam_name="CT Chest with contrast",
         modality_type="CT",
         region_imaged="Chest",
         contrast_used="W contrast",
         findings="Lungs are clear without focal consolidation.",
         conclusion="Normal CT examination of the chest.",
-        patient=resources.Patient(name="John Doe"),
     )
-    self.mapper.map_inplace(report)
+    self.mapper.map_inplace(exam)
 
-    self.assertEqual(report.procedure_loinc_code, "30932-8")
+    self.assertEqual(exam.procedure_loinc_code, "30932-8")
+    self.assertEqual(
+        exam.procedure_loinc_common_name, "CT Chest with contrast"
+    )
 
   def test_map_lab_test_with_query_engine(self):
     mock_row = loinc_schema.LoincRow(
@@ -86,6 +106,29 @@ class LoincTerminologyMapperTest(absltest.TestCase):
     self.assertEqual(
         test.loinc_common_name, "Hemoglobin [Mass/volume] in Blood"
     )
+
+  def test_partial_loinc_mapper_skips_disabled_engine_safely(self):
+    lab_only = loinc_terminology_mapper.LoincTerminologyMapper(
+        lab_query_engine=self.mock_lab_engine, radiology_query_engine=None
+    )
+    exam = resources.RadiologyExam(
+        exam_name="CT Chest",
+        modality_type="CT",
+        region_imaged="Chest",
+        findings="Normal",
+        conclusion="Normal",
+    )
+    lab_only.map_inplace(exam)
+    self.assertIsNone(exam.procedure_loinc_code)
+
+    rad_only = loinc_terminology_mapper.LoincTerminologyMapper(
+        lab_query_engine=None, radiology_query_engine=self.radiology_engine
+    )
+    lab = resources.LabTest(
+        core_analyte="Hemoglobin", name="Hemoglobin", result="14.2", unit="g/dL"
+    )
+    rad_only.map_inplace(lab)
+    self.assertIsNone(lab.loinc_code)
 
 
 if __name__ == "__main__":

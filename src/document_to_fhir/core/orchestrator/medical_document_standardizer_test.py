@@ -16,16 +16,19 @@
 from unittest import mock
 
 from absl.testing import absltest
+from absl.testing import parameterized
 
+from src.document_to_fhir.common.schema import document_types
 from src.document_to_fhir.common.schema import resources
 from src.document_to_fhir.core.orchestrator import medical_document_standardizer
+from src.document_to_fhir.core.orchestrator import schema_factory
 
 
 class DummyMedicalData(resources.MedicalData):
   pass
 
 
-class MedicalDocumentStandardizerTest(absltest.TestCase):
+class MedicalDocumentStandardizerTest(parameterized.TestCase):
 
   def setUp(self):
     super().setUp()
@@ -108,6 +111,38 @@ class MedicalDocumentStandardizerTest(absltest.TestCase):
     self.mock_mapper.map_inplace.assert_not_called()
     self.assertEqual(latencies["terminology_mapping"], 0.0)
     self.assertEqual(latencies["fhir_generation"], 0.0)
+
+  def test_enrich_terminology_recursive_reexport(self):
+    medical_document_standardizer.enrich_terminology_recursive(
+        self.medical_document, self.mock_mapper_registry
+    )
+    self.mock_mapper.map_inplace.assert_called_once_with(self.medical_document)
+
+  def test_abdm_document_config_dataclass(self):
+    cfg = schema_factory.get_abdm_document_config("laboratory_report")
+    self.assertIsInstance(cfg, schema_factory.AbdmDocumentConfig)
+    self.assertEqual(
+        cfg.document_type,
+        document_types.MedicalDocumentType.LABORATORY_REPORT,
+    )
+    self.assertIsNotNone(cfg.schema)
+    self.assertIsNotNone(cfg.extractor_class)
+    self.assertIsNotNone(cfg.fhir_generator_class)
+    self.assertIn("lab_tests", cfg.get_json_schema())
+    self.assertIsNotNone(cfg.instantiate_fhir_generator())
+
+  @parameterized.parameters(
+      document_types.MedicalDocumentType.LABORATORY_REPORT,
+      document_types.MedicalDocumentType.RADIOLOGY_REPORT,
+      document_types.MedicalDocumentType.PRESCRIPTION,
+      document_types.MedicalDocumentType.IMMUNIZATION,
+  )
+  def test_abdm_document_config_instantiate_extractor(self, doc_type):
+    mock_client = mock.Mock()
+    cfg = schema_factory.get_abdm_document_config(doc_type.value)
+    extractor = cfg.instantiate_extractor(mock_client, prompt="Custom prompt")
+    self.assertEqual(extractor.prompt, "Custom prompt")
+    self.assertIs(extractor.schema, cfg.schema)
 
 
 if __name__ == "__main__":

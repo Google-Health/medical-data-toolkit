@@ -12,15 +12,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import concurrent.futures
 import logging
 from unittest import mock
 
 from absl.testing import absltest
+import pydantic
 
+from src.document_to_fhir.common import llm_client
+from src.document_to_fhir.common import pdf_util
 from src.document_to_fhir.common.model_client import LLMUsage
 from src.document_to_fhir.common.model_client import token_usage_var
 from src.document_to_fhir.common.schema import document_types
+from src.document_to_fhir.common.schema import standardized_composite_medical_document
+from src.document_to_fhir.core.fhir import fhir_utils
 from src.document_to_fhir.core.orchestrator import composite_document_standardizer
+from src.document_to_fhir.core.orchestrator import medical_document_standardizer
 
 
 class CompositeDocumentStandardizerTest(absltest.TestCase):
@@ -70,8 +77,10 @@ class CompositeDocumentStandardizerTest(absltest.TestCase):
         document_types.MedicalDocumentType.NON_MEDICAL,
     )
 
-  @mock.patch(
-      "src.document_to_fhir.core.orchestrator.composite_document_standardizer.json_format.print_fhir_to_json_string"
+  @mock.patch.object(
+      fhir_utils.json_format,
+      "print_fhir_to_json_string",
+      autospec=True,
   )
   @mock.patch(
       "src.document_to_fhir.common.pdf_util.convert_pdf_pages_to_png_images"
@@ -147,8 +156,10 @@ class CompositeDocumentStandardizerTest(absltest.TestCase):
         document_types.MedicalDocumentType.NON_MEDICAL,
     )
 
-  @mock.patch(
-      "src.document_to_fhir.core.orchestrator.composite_document_standardizer.json_format.print_fhir_to_json_string"
+  @mock.patch.object(
+      fhir_utils.json_format,
+      "print_fhir_to_json_string",
+      autospec=True,
   )
   @mock.patch(
       "src.document_to_fhir.common.pdf_util.convert_pdf_pages_to_png_images"
@@ -261,8 +272,10 @@ class CompositeDocumentStandardizerTest(absltest.TestCase):
   @mock.patch(
       "src.document_to_fhir.core.fhir.abdm.abdm_bundle_enricher.add_document_reference_to_bundle"
   )
-  @mock.patch(
-      "src.document_to_fhir.core.orchestrator.composite_document_standardizer.json_format.print_fhir_to_json_string"
+  @mock.patch.object(
+      fhir_utils.json_format,
+      "print_fhir_to_json_string",
+      autospec=True,
   )
   @mock.patch(
       "src.document_to_fhir.common.pdf_util.convert_pdf_pages_to_png_images"
@@ -310,8 +323,10 @@ class CompositeDocumentStandardizerTest(absltest.TestCase):
     doc = result.standardized_medical_documents[0]
     self.assertEqual(doc.fhir_bundle, updated_bundle)
 
-  @mock.patch(
-      "src.document_to_fhir.core.orchestrator.composite_document_standardizer.json_format.print_fhir_to_json_string"
+  @mock.patch.object(
+      fhir_utils.json_format,
+      "print_fhir_to_json_string",
+      autospec=True,
   )
   @mock.patch(
       "src.document_to_fhir.common.pdf_util.convert_pdf_pages_to_png_images"
@@ -411,8 +426,10 @@ class CompositeDocumentStandardizerTest(absltest.TestCase):
     with self.assertRaises(ValueError):
       standardizer.standardize(b"fake_content", mime_type="text/plain")
 
-  @mock.patch(
-      "src.document_to_fhir.core.orchestrator.composite_document_standardizer.json_format.print_fhir_to_json_string"
+  @mock.patch.object(
+      fhir_utils.json_format,
+      "print_fhir_to_json_string",
+      autospec=True,
   )
   @mock.patch(
       "src.document_to_fhir.common.pdf_util.convert_pdf_pages_to_png_images"
@@ -455,8 +472,10 @@ class CompositeDocumentStandardizerTest(absltest.TestCase):
     )
     self.assertEqual(result.n_documents, 1)
 
-  @mock.patch(
-      "src.document_to_fhir.core.orchestrator.composite_document_standardizer.json_format.print_fhir_to_json_string"
+  @mock.patch.object(
+      fhir_utils.json_format,
+      "print_fhir_to_json_string",
+      autospec=True,
   )
   def test_standardize_with_log_metrics_false(self, mock_print_fhir):
     mock_print_fhir.return_value = "{}"
@@ -759,6 +778,597 @@ class CompositeDocumentStandardizerTest(absltest.TestCase):
     self.assertEqual(
         to_pass_through, [mock_seg_radiology_image, mock_seg_presc]
     )
+
+  def test_config_validation_and_legacy_conflict(self):
+    with self.assertRaisesRegex(ValueError, "pdf_to_image_dpi"):
+      composite_document_standardizer.CompositeStandardizerConfig(
+          pdf_to_image_dpi=0
+      )
+    with self.assertRaisesRegex(ValueError, "max_pdf_pages"):
+      composite_document_standardizer.CompositeStandardizerConfig(
+          max_pdf_pages=0
+      )
+    with self.assertRaisesRegex(ValueError, "pdf_conversion_workers"):
+      composite_document_standardizer.CompositeStandardizerConfig(
+          pdf_conversion_workers=0
+      )
+    with self.assertRaisesRegex(ValueError, "max_workers"):
+      composite_document_standardizer.CompositeStandardizerConfig(max_workers=0)
+
+    cfg = composite_document_standardizer.CompositeStandardizerConfig(
+        return_metadata=True
+    )
+    with self.assertRaisesRegex(ValueError, "Cannot specify both 'config'"):
+      composite_document_standardizer.CompositeDocumentStandardizer(
+          classifier=self.mock_classifier,
+          standardizers=self.standardizers,
+          return_metadata=False,
+          config=cfg,
+      )
+
+  @mock.patch.object(
+      concurrent.futures,
+      "ThreadPoolExecutor",
+      autospec=True,
+  )
+  @mock.patch.object(
+      pdf_util,
+      "convert_pdf_pages_to_png_images",
+      autospec=True,
+  )
+  def test_standardize_config_sequential_and_error_handling(
+      self, mock_convert, mock_executor
+  ):
+    mock_convert.return_value = [b"page1", b"page2"]
+    seg_lab = standardized_composite_medical_document.DocumentSegment(
+        reasoning="Lab report",
+        document_type=document_types.MedicalDocumentType.LABORATORY_REPORT,
+        start_page=1,
+        end_page=1,
+    )
+    seg_presc = standardized_composite_medical_document.DocumentSegment(
+        reasoning="Prescription",
+        document_type=document_types.MedicalDocumentType.PRESCRIPTION,
+        start_page=2,
+        end_page=2,
+    )
+    composite_doc = standardized_composite_medical_document.CompositeDocument(
+        segments=[seg_lab, seg_presc]
+    )
+    self.mock_classifier.classify.return_value = composite_doc
+    self.mock_classifier.process_handwritten_medical_pages.return_value = (
+        composite_doc
+    )
+
+    mock_presc_std = mock.create_autospec(
+        medical_document_standardizer.MedicalDocumentStandardizer, instance=True
+    )
+    mock_presc_std.standardize.side_effect = RuntimeError("segment failure")
+    self.mock_standardizer.standardize.return_value = (
+        mock.Mock(),
+        {"resourceType": "Bundle"},
+        {"extraction": 1.0},
+    )
+    standardizers = {
+        document_types.MedicalDocumentType.LABORATORY_REPORT: (
+            self.mock_standardizer
+        ),
+        document_types.MedicalDocumentType.PRESCRIPTION: mock_presc_std,
+    }
+
+    config = composite_document_standardizer.CompositeStandardizerConfig(
+        pdf_to_image_dpi=200,
+        max_pdf_pages=10,
+        pdf_conversion_workers=1,
+        max_workers=1,
+        fail_on_segment_error=False,
+    )
+    standardizer = (
+        composite_document_standardizer.CompositeDocumentStandardizer(
+            classifier=self.mock_classifier,
+            standardizers=standardizers,
+            config=config,
+        )
+    )
+
+    result = standardizer.standardize(b"fake_pdf_content")
+
+    mock_executor.assert_not_called()
+    mock_convert.assert_called_once_with(
+        b"fake_pdf_content", 200, max_workers=1, max_pages=10
+    )
+    self.mock_classifier.classify.assert_called_once_with(
+        [b"page1", b"page2"],
+        temperature=0,
+        mime_type="image/png",
+    )
+    self.assertEqual(result.n_documents, 2)
+    self.assertIsNotNone(result.standardized_medical_documents[0].fhir_bundle)
+    self.assertIsNone(result.standardized_medical_documents[0].error)
+    self.assertEqual(
+        result.standardized_medical_documents[1].document_type,
+        document_types.MedicalDocumentType.PRESCRIPTION,
+    )
+    self.assertIsNone(result.standardized_medical_documents[1].medical_document)
+    self.assertIsNone(result.standardized_medical_documents[1].fhir_bundle)
+    self.assertEqual(
+        result.standardized_medical_documents[1].error,
+        "RuntimeError",
+    )
+
+  @mock.patch.object(
+      pdf_util,
+      "convert_pdf_pages_to_png_images",
+      autospec=True,
+  )
+  def test_standardize_forwards_parallel_max_workers_and_fail_fast(
+      self, mock_convert
+  ):
+    mock_convert.return_value = [b"page1", b"page2"]
+    seg_lab = standardized_composite_medical_document.DocumentSegment(
+        reasoning="Lab report",
+        document_type=document_types.MedicalDocumentType.LABORATORY_REPORT,
+        start_page=1,
+        end_page=1,
+    )
+    seg_presc = standardized_composite_medical_document.DocumentSegment(
+        reasoning="Prescription",
+        document_type=document_types.MedicalDocumentType.PRESCRIPTION,
+        start_page=2,
+        end_page=2,
+    )
+    composite_doc = standardized_composite_medical_document.CompositeDocument(
+        segments=[seg_lab, seg_presc]
+    )
+    self.mock_classifier.classify.return_value = composite_doc
+    self.mock_classifier.process_handwritten_medical_pages.return_value = (
+        composite_doc
+    )
+
+    mock_presc_std = mock.create_autospec(
+        medical_document_standardizer.MedicalDocumentStandardizer, instance=True
+    )
+    mock_presc_std.standardize.side_effect = RuntimeError("boom")
+    self.mock_standardizer.standardize.return_value = (
+        mock.Mock(),
+        {"resourceType": "Bundle"},
+        {"extraction": 1.0},
+    )
+    standardizers = {
+        document_types.MedicalDocumentType.LABORATORY_REPORT: (
+            self.mock_standardizer
+        ),
+        document_types.MedicalDocumentType.PRESCRIPTION: mock_presc_std,
+    }
+    standardizer = (
+        composite_document_standardizer.CompositeDocumentStandardizer(
+            classifier=self.mock_classifier,
+            standardizers=standardizers,
+            config=composite_document_standardizer.CompositeStandardizerConfig(
+                pdf_conversion_workers=2,
+                max_workers=2,
+                max_pdf_pages=5,
+                fail_on_segment_error=True,
+            ),
+        )
+    )
+
+    with self.assertRaisesRegex(RuntimeError, "boom"):
+      standardizer.standardize(b"fake_pdf_content")
+
+    mock_convert.assert_called_once_with(
+        b"fake_pdf_content", 300, max_workers=2, max_pages=5
+    )
+
+  @mock.patch.object(
+      pdf_util,
+      "convert_pdf_pages_to_png_images",
+      autospec=True,
+  )
+  def test_standardize_default_pdf_conversion_call_args(self, mock_convert):
+    mock_convert.return_value = [b"page1"]
+    composite_doc = standardized_composite_medical_document.CompositeDocument(
+        segments=[]
+    )
+    self.mock_classifier.classify.return_value = composite_doc
+    self.mock_classifier.process_handwritten_medical_pages.return_value = (
+        composite_doc
+    )
+
+    standardizer = (
+        composite_document_standardizer.CompositeDocumentStandardizer(
+            classifier=self.mock_classifier,
+            standardizers=self.standardizers,
+        )
+    )
+    standardizer.standardize(b"fake_pdf_content")
+
+    mock_convert.assert_called_once_with(
+        b"fake_pdf_content",
+        composite_document_standardizer.TARGET_PDF_TO_IMAGE_DPI,
+        max_workers=None,
+        max_pages=None,
+    )
+
+  @mock.patch.object(
+      pdf_util,
+      "convert_pdf_pages_to_png_images",
+      autospec=True,
+  )
+  def test_standardize_logs_and_reraises_unrecovered_error_when_not_fail_fast(
+      self, mock_convert
+  ):
+    class _UnrecoveredSdkError(Exception):
+      pass
+
+    mock_convert.return_value = [b"page1"]
+    seg_lab = standardized_composite_medical_document.DocumentSegment(
+        reasoning="Lab report",
+        document_type=document_types.MedicalDocumentType.LABORATORY_REPORT,
+        start_page=1,
+        end_page=1,
+    )
+    composite_doc = standardized_composite_medical_document.CompositeDocument(
+        segments=[seg_lab]
+    )
+    self.mock_classifier.classify.return_value = composite_doc
+    self.mock_classifier.process_handwritten_medical_pages.return_value = (
+        composite_doc
+    )
+    self.mock_standardizer.standardize.side_effect = _UnrecoveredSdkError(
+        "upstream api error"
+    )
+
+    standardizer = (
+        composite_document_standardizer.CompositeDocumentStandardizer(
+            classifier=self.mock_classifier,
+            standardizers=self.standardizers,
+            config=composite_document_standardizer.CompositeStandardizerConfig(
+                max_workers=1,
+                fail_on_segment_error=False,
+            ),
+        )
+    )
+
+    with self.assertLogs(level="ERROR") as log_watcher:
+      with self.assertRaisesRegex(_UnrecoveredSdkError, "upstream api error"):
+        standardizer.standardize(b"fake_pdf_content")
+
+    self.assertTrue(
+        any(
+            "Segment standardization FAILED" in msg
+            for msg in log_watcher.output
+        ),
+        log_watcher.output,
+    )
+
+  @mock.patch.object(
+      pdf_util,
+      "convert_pdf_pages_to_png_images",
+      autospec=True,
+  )
+  def test_standardize_recovers_from_llm_client_error_when_not_fail_fast(
+      self, mock_convert
+  ):
+    mock_convert.return_value = [b"page1", b"page2"]
+    seg_lab = standardized_composite_medical_document.DocumentSegment(
+        reasoning="Lab report",
+        document_type=document_types.MedicalDocumentType.LABORATORY_REPORT,
+        start_page=1,
+        end_page=1,
+    )
+    seg_presc = standardized_composite_medical_document.DocumentSegment(
+        reasoning="Prescription",
+        document_type=document_types.MedicalDocumentType.PRESCRIPTION,
+        start_page=2,
+        end_page=2,
+    )
+    composite_doc = standardized_composite_medical_document.CompositeDocument(
+        segments=[seg_lab, seg_presc]
+    )
+    self.mock_classifier.classify.return_value = composite_doc
+    self.mock_classifier.process_handwritten_medical_pages.return_value = (
+        composite_doc
+    )
+
+    mock_presc_std = mock.create_autospec(
+        medical_document_standardizer.MedicalDocumentStandardizer, instance=True
+    )
+    mock_presc_std.standardize.side_effect = llm_client.TransientError(
+        "GenAI API request failed: 503 UNAVAILABLE"
+    )
+    self.mock_standardizer.standardize.return_value = (
+        mock.Mock(),
+        {"resourceType": "Bundle"},
+        {"extraction": 1.0},
+    )
+    standardizers = {
+        document_types.MedicalDocumentType.LABORATORY_REPORT: (
+            self.mock_standardizer
+        ),
+        document_types.MedicalDocumentType.PRESCRIPTION: mock_presc_std,
+    }
+
+    standardizer = (
+        composite_document_standardizer.CompositeDocumentStandardizer(
+            classifier=self.mock_classifier,
+            standardizers=standardizers,
+            config=composite_document_standardizer.CompositeStandardizerConfig(
+                max_workers=1,
+                fail_on_segment_error=False,
+            ),
+        )
+    )
+    result = standardizer.standardize(b"fake_pdf_content")
+
+    self.assertEqual(result.n_documents, 2)
+    self.assertIsNotNone(result.standardized_medical_documents[0].fhir_bundle)
+    self.assertEqual(
+        result.standardized_medical_documents[1].document_type,
+        document_types.MedicalDocumentType.PRESCRIPTION,
+    )
+    self.assertIsNone(result.standardized_medical_documents[1].fhir_bundle)
+    self.assertEqual(
+        result.standardized_medical_documents[1].error,
+        "TransientError",
+    )
+
+  @mock.patch.object(
+      pdf_util,
+      "convert_pdf_pages_to_png_images",
+      autospec=True,
+  )
+  def test_standardize_failed_segment_records_error_and_metadata_vs_passthrough(
+      self, mock_convert
+  ):
+    mock_convert.return_value = [b"page1", b"page2", b"page3"]
+    seg_lab = standardized_composite_medical_document.DocumentSegment(
+        reasoning="Lab report",
+        document_type=document_types.MedicalDocumentType.LABORATORY_REPORT,
+        start_page=1,
+        end_page=1,
+    )
+    seg_presc = standardized_composite_medical_document.DocumentSegment(
+        reasoning="Prescription",
+        document_type=document_types.MedicalDocumentType.PRESCRIPTION,
+        start_page=2,
+        end_page=2,
+    )
+    seg_other = standardized_composite_medical_document.DocumentSegment(
+        reasoning="Cover sheet",
+        document_type=document_types.MedicalDocumentType.NON_MEDICAL,
+        start_page=3,
+        end_page=3,
+    )
+    composite_doc = standardized_composite_medical_document.CompositeDocument(
+        segments=[seg_lab, seg_presc, seg_other]
+    )
+    self.mock_classifier.classify.return_value = composite_doc
+    self.mock_classifier.process_handwritten_medical_pages.return_value = (
+        composite_doc
+    )
+
+    def _failing_presc(*unused_args, **unused_kwargs):
+      usages = token_usage_var.get()
+      if usages is not None:
+        usages.append(
+            LLMUsage(prompt_tokens=50, completion_tokens=12, total_tokens=62)
+        )
+      try:
+        raise TimeoutError("https://us-central1-aiplatform.googleapis.com/p/1")
+      except TimeoutError as cause:
+        raise llm_client.TransientError(
+            "Vertex AI request failed: https://secret-project/endpoints/123"
+        ) from cause
+
+    mock_presc_std = mock.create_autospec(
+        medical_document_standardizer.MedicalDocumentStandardizer, instance=True
+    )
+    mock_presc_std.standardize.side_effect = _failing_presc
+    self.mock_standardizer.standardize.return_value = (
+        mock.Mock(),
+        {"resourceType": "Bundle"},
+        {"extraction": 1.0},
+    )
+    standardizers = {
+        document_types.MedicalDocumentType.LABORATORY_REPORT: (
+            self.mock_standardizer
+        ),
+        document_types.MedicalDocumentType.PRESCRIPTION: mock_presc_std,
+    }
+
+    standardizer = (
+        composite_document_standardizer.CompositeDocumentStandardizer(
+            classifier=self.mock_classifier,
+            standardizers=standardizers,
+            config=composite_document_standardizer.CompositeStandardizerConfig(
+                max_workers=1,
+                fail_on_segment_error=False,
+                return_metadata=True,
+                log_metrics=True,
+            ),
+        )
+    )
+    with self.assertLogs(level="INFO") as info_logs:
+      result = standardizer.standardize(b"fake_pdf_content")
+
+    self.assertEqual(result.n_documents, 3)
+    lab_doc, presc_doc, passthrough_doc = result.standardized_medical_documents
+    self.assertIsNotNone(lab_doc.fhir_bundle)
+    self.assertIsNone(lab_doc.error)
+    self.assertIsNone(presc_doc.fhir_bundle)
+    self.assertEqual(presc_doc.error, "TransientError(TimeoutError)")
+    self.assertIsNone(passthrough_doc.fhir_bundle)
+    self.assertIsNone(passthrough_doc.error)
+
+    self.assertIsNotNone(result.metadata)
+    assert result.metadata is not None
+    lat_segments = result.metadata.latency_ms["standardization"]["segments"]
+    self.assertLen(lat_segments, 2)
+    failed_lat = next(
+        s
+        for s in lat_segments
+        if s["document_type"] == document_types.MedicalDocumentType.PRESCRIPTION
+    )
+    self.assertEqual(failed_lat["error"], "TransientError(TimeoutError)")
+    self.assertGreaterEqual(failed_lat["latency_ms"], 0.0)
+
+    assert result.metadata.token_usage is not None
+    usage_segments = result.metadata.token_usage["standardization"]
+    self.assertLen(usage_segments, 2)
+    failed_usage = next(
+        s
+        for s in usage_segments
+        if s["document_type"] == document_types.MedicalDocumentType.PRESCRIPTION
+    )
+    self.assertEqual(failed_usage["error"], "TransientError(TimeoutError)")
+    self.assertLen(failed_usage["calls"], 1)
+    self.assertEqual(failed_usage["calls"][0]["total_tokens"], 62)
+
+    combined_logs = "\n".join(info_logs.output)
+    self.assertIn("FAILED (TransientError(TimeoutError)) | Call 1:", combined_logs)
+    self.assertNotIn("secret-project", combined_logs)
+    self.assertNotIn("  (Latency:", combined_logs)
+
+  @mock.patch.object(
+      pdf_util,
+      "convert_pdf_pages_to_png_images",
+      autospec=True,
+  )
+  def test_standardize_redacts_parsing_and_validation_error_messages(
+      self, mock_convert
+  ):
+    class _PatientRecord(pydantic.BaseModel):
+      age: int
+
+    try:
+      _PatientRecord.model_validate({"age": "SENSITIVE_PATIENT_PHI"})
+    except pydantic.ValidationError as exc:
+      validation_err = exc
+    else:
+      self.fail("Expected pydantic.ValidationError")
+
+    mock_convert.return_value = [b"page1", b"page2"]
+    seg_lab = standardized_composite_medical_document.DocumentSegment(
+        reasoning="Lab report",
+        document_type=document_types.MedicalDocumentType.LABORATORY_REPORT,
+        start_page=1,
+        end_page=1,
+    )
+    seg_presc = standardized_composite_medical_document.DocumentSegment(
+        reasoning="Prescription",
+        document_type=document_types.MedicalDocumentType.PRESCRIPTION,
+        start_page=2,
+        end_page=2,
+    )
+    composite_doc = standardized_composite_medical_document.CompositeDocument(
+        segments=[seg_lab, seg_presc]
+    )
+    self.mock_classifier.classify.return_value = composite_doc
+    self.mock_classifier.process_handwritten_medical_pages.return_value = (
+        composite_doc
+    )
+
+    self.mock_standardizer.standardize.side_effect = (
+        llm_client.ResponseParsingError(
+            "Invalid JSON from model: RAW_LLM_PATIENT_TEXT"
+        )
+    )
+    mock_presc_std = mock.create_autospec(
+        medical_document_standardizer.MedicalDocumentStandardizer, instance=True
+    )
+    mock_presc_std.standardize.side_effect = validation_err
+    standardizers = {
+        document_types.MedicalDocumentType.LABORATORY_REPORT: (
+            self.mock_standardizer
+        ),
+        document_types.MedicalDocumentType.PRESCRIPTION: mock_presc_std,
+    }
+
+    standardizer = (
+        composite_document_standardizer.CompositeDocumentStandardizer(
+            classifier=self.mock_classifier,
+            standardizers=standardizers,
+            config=composite_document_standardizer.CompositeStandardizerConfig(
+                max_workers=1,
+                fail_on_segment_error=False,
+                return_metadata=True,
+                log_metrics=True,
+            ),
+        )
+    )
+    with self.assertLogs(level="INFO") as log_watcher:
+      result = standardizer.standardize(b"fake_pdf_content")
+
+    lab_doc, presc_doc = result.standardized_medical_documents
+    self.assertEqual(lab_doc.error, "ResponseParsingError")
+    self.assertEqual(presc_doc.error, "ValidationError")
+
+    assert result.metadata is not None
+    lat_by_type = {
+        s["document_type"]: s["error"]
+        for s in result.metadata.latency_ms["standardization"]["segments"]
+    }
+    self.assertEqual(
+        lat_by_type,
+        {
+            document_types.MedicalDocumentType.LABORATORY_REPORT: (
+                "ResponseParsingError"
+            ),
+            document_types.MedicalDocumentType.PRESCRIPTION: "ValidationError",
+        },
+    )
+    usage_by_type = {
+        s["document_type"]: s["error"]
+        for s in result.metadata.token_usage["standardization"]
+    }
+    self.assertEqual(usage_by_type, lat_by_type)
+
+    combined_logs = "\n".join(log_watcher.output)
+    self.assertNotIn("RAW_LLM_PATIENT_TEXT", combined_logs)
+    self.assertNotIn("SENSITIVE_PATIENT_PHI", combined_logs)
+    self.assertIn("FAILED (ResponseParsingError) (Latency:", combined_logs)
+    self.assertIn("FAILED (ValidationError) (Latency:", combined_logs)
+    self.assertNotIn("  (Latency:", combined_logs)
+
+  @mock.patch.object(
+      pdf_util,
+      "convert_pdf_pages_to_png_images",
+      autospec=True,
+  )
+  def test_standardize_reraises_permanent_llm_client_error_when_not_fail_fast(
+      self, mock_convert
+  ):
+    mock_convert.return_value = [b"page1"]
+    seg_lab = standardized_composite_medical_document.DocumentSegment(
+        reasoning="Lab report",
+        document_type=document_types.MedicalDocumentType.LABORATORY_REPORT,
+        start_page=1,
+        end_page=1,
+    )
+    composite_doc = standardized_composite_medical_document.CompositeDocument(
+        segments=[seg_lab]
+    )
+    self.mock_classifier.classify.return_value = composite_doc
+    self.mock_classifier.process_handwritten_medical_pages.return_value = (
+        composite_doc
+    )
+    self.mock_standardizer.standardize.side_effect = llm_client.PermanentError(
+        "GenAI API request failed: 401 UNAUTHENTICATED"
+    )
+
+    standardizer = (
+        composite_document_standardizer.CompositeDocumentStandardizer(
+            classifier=self.mock_classifier,
+            standardizers=self.standardizers,
+            config=composite_document_standardizer.CompositeStandardizerConfig(
+                max_workers=1,
+                fail_on_segment_error=False,
+            ),
+        )
+    )
+    with self.assertRaises(llm_client.PermanentError):
+      standardizer.standardize(b"fake_pdf_content")
 
 
 if __name__ == "__main__":

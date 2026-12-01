@@ -16,11 +16,9 @@
 import abc
 import logging
 
-from google.genai import types
-
 from src.document_to_fhir.common import file_util
+from src.document_to_fhir.common import llm_client
 from src.document_to_fhir.common import llm_util
-from src.document_to_fhir.common import model_client
 from src.document_to_fhir.common.schema import medical_documents
 
 
@@ -34,7 +32,7 @@ class MedicalExtractor(abc.ABC):
 
   def __init__(
       self,
-      client: model_client.LLMClient,
+      client: llm_client.LLMClient,
       prompt: str,
       schema: type[medical_documents.MedicalDocument],
   ):
@@ -54,11 +52,11 @@ class MedicalExtractor(abc.ABC):
     Returns:
       The parsed object matching the target schema.
     """
-    # Construct request contents (Prompt + Media).
-    request_contents = [
-        types.Part.from_bytes(data=img, mime_type=mime_type) for img in images
+    # Construct request contents (Media + Prompt).
+    request_contents: list[llm_client.ContentItem] = [
+        llm_client.MediaPart(data=img, mime_type=mime_type) for img in images
     ]
-    request_contents.append(self.prompt)  # pyrefly: ignore[bad-argument-type]
+    request_contents.append(self.prompt)
 
     def post_process_extractor(parsed_json):
       if isinstance(parsed_json, list) and len(parsed_json) == 1:
@@ -69,7 +67,7 @@ class MedicalExtractor(abc.ABC):
       return parsed_json
 
     response = self.client.generate_content(
-        contents=request_contents,  # pyrefly: ignore[bad-argument-type]
+        contents=request_contents,
         schema=self.schema,
         config={
             "response_mime_type": "application/json",
@@ -81,7 +79,9 @@ class MedicalExtractor(abc.ABC):
 
     # Fallback for manual parsing
     try:
-      clean_text = llm_util.extract_json_from_llm_response(response.text)
+      clean_text = llm_util.extract_json_from_llm_response(
+          response.text, raise_on_missing=False
+      )
       return self.schema.model_validate_json(clean_text)
     except Exception as e:
       logging.debug("Failed response text: %s", response.text)

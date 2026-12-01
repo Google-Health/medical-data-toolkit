@@ -14,6 +14,7 @@
 """Builder for offline RSNA Playbook dataset from official LOINC/RSNA tables."""
 
 import collections
+import collections.abc
 import csv
 import re
 from src.document_to_fhir.core.medical_coding.loinc.common import utils
@@ -50,6 +51,38 @@ def _combine_parts(first: str | None, second: str | None) -> str:
   return f or s
 
 
+def parse_master_table(
+    rows: collections.abc.Iterable[collections.abc.Mapping[str, str | None]],
+) -> tuple[dict[str, int], dict[str, str]]:
+  """Reads COMMON_TEST_RANK and RELATEDNAMES2 per LOINC code.
+
+  Args:
+    rows: Rows of the master LOINC table (LoincTable.csv).
+
+  Returns:
+    COMMON_TEST_RANK by LOINC code and RELATEDNAMES2 by LOINC code. Codes
+    without a numeric rank or without related names are left out of the
+    corresponding map.
+  """
+  ranks: dict[str, int] = {}
+  related_names: dict[str, str] = {}
+  for row in rows:
+    loinc = str(
+        row.get(config.FIELD_LOINC_NUM)
+        or row.get(config.COL_LOINC_NUMBER)
+        or ""
+    ).strip()
+    if not loinc:
+      continue
+    rank = str(row.get(config.FIELD_COMMON_TEST_RANK) or "").strip()
+    if rank.isdigit():
+      ranks[loinc] = int(rank)
+    names = str(row.get(config.COL_RELATED_NAMES) or "").strip()
+    if names:
+      related_names[loinc] = names
+  return ranks, related_names
+
+
 class RsnaPlaybookBuilder:
   """Builds normalized RSNA Playbook dataset from official tables."""
 
@@ -58,6 +91,7 @@ class RsnaPlaybookBuilder:
       playbook_rows: list[dict[str, str | None]],
       common_test_rank_map: dict[str, int] | None = None,
       max_rank: int | None = None,
+      related_names_map: dict[str, str] | None = None,
   ) -> list[dict[str, str]]:
     """Builds records from official accessory table with optional rank filtering."""
     grouped_parts: dict[str, dict[str, str]] = collections.defaultdict(dict)
@@ -130,6 +164,12 @@ class RsnaPlaybookBuilder:
           ),
           config.FIELD_RPID: rpid,
           config.FIELD_SEARCH_TEXT: search_text,
+          config.FIELD_RELATED_NAMES: (
+              related_names_map.get(loinc, "") if related_names_map else ""
+          ),
+          config.FIELD_REGION_GROUP: parts.get(
+              config.PART_TYPE_REGION_IMAGED, ""
+          ),
       })
 
     return processed

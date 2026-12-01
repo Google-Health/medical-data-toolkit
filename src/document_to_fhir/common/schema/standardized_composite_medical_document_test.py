@@ -167,6 +167,27 @@ class StandardizedCompositeMedicalDocumentTest(absltest.TestCase):
     # Verify that the invalid datetime is cleared.
     self.assertIsNone(doc.medical_document.sample_collection_time)  # pyrefly: ignore[missing-attribute]
 
+  def test_error_field_defaults_to_none_and_round_trips(self):
+    passthrough = standardized_composite_medical_document.StandardizedMedicalDocumentWithContext.model_validate({
+        "document_type": document_types.MedicalDocumentType.NON_MEDICAL,
+        "start_page": 1,
+        "end_page": 1,
+    })
+    self.assertIsNone(passthrough.error)
+
+    failed = standardized_composite_medical_document.StandardizedMedicalDocumentWithContext(
+        document_type=document_types.MedicalDocumentType.PRESCRIPTION,
+        start_page=2,
+        end_page=2,
+        error="RuntimeError: extraction failed",
+    )
+    dumped = failed.model_dump(mode="json")
+    self.assertEqual(dumped["error"], "RuntimeError: extraction failed")
+    rehydrated = standardized_composite_medical_document.StandardizedMedicalDocumentWithContext.model_validate(
+        dumped
+    )
+    self.assertEqual(rehydrated.error, "RuntimeError: extraction failed")
+
 
 if __name__ == "__main__":
   absltest.main()

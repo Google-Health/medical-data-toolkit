@@ -31,6 +31,15 @@ class MedicalDocumentType(str, enum.Enum):
   HANDWRITTEN = "HANDWRITTEN"
   NON_MEDICAL = "NON_MEDICAL"
 
+  @classmethod
+  def _missing_(cls, value: object) -> "MedicalDocumentType | None":
+    if isinstance(value, str):
+      normalized = value.strip().upper()
+      for member in cls:
+        if member.value == normalized:
+          return member
+    return None
+
 
 class DocumentStandardizationPolicy(str, enum.Enum):
   """Policy for standardizing documents with unsupported types.

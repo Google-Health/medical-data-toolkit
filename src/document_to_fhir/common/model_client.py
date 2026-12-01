@@ -13,60 +13,197 @@
 # limitations under the License.
 """LLM Client interface and implementations for Gemini and any LiteLLM supported models."""
 
-import abc
 import base64
-import contextvars
+from collections.abc import Callable, Sequence
 import copy
+import importlib
+
 import json
 import logging
 import re
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any
 
 from google import genai
 import google.auth
+import google.auth.exceptions
 import google.auth.transport.requests
+from google.genai import errors as genai_errors
 from google.genai import types
 import litellm
 from litellm import get_supported_openai_params
+
 import pydantic
 import requests
 import tenacity
 
-token_usage_var: contextvars.ContextVar[Optional[List["LLMUsage"]]] = (
-    contextvars.ContextVar("token_usage", default=None)
+from src.document_to_fhir.common import llm_client
+
+# Re-exported from llm_client for backward compatibility.
+ContentItem = llm_client.ContentItem
+Error = llm_client.Error
+LLMClient = llm_client.LLMClient
+LLMUsage = llm_client.LLMUsage
+MediaPart = llm_client.MediaPart
+MockResponse = llm_client.MockResponse
+PermanentError = llm_client.PermanentError
+ResponseParsingError = llm_client.ResponseParsingError
+TransientError = llm_client.TransientError
+token_usage_var = llm_client.token_usage_var
+
+Request = google.auth.transport.requests.Request
+
+
+def _is_transient_http_status(status_code: int | None) -> bool:
+  """Returns True when an HTTP status code represents a transient failure."""
+  if status_code is None:
+    return True
+  return status_code in (408, 429) or status_code >= 500
+
+
+def _optional_exception_types(
+    *module_and_attr: tuple[str, str],
+) -> tuple[type[Exception], ...]:
+  """Resolves optional exception classes from installed backends."""
+  resolved: list[type[Exception]] = []
+  for module_name, attr_name in module_and_attr:
+    try:
+      mod = importlib.import_module(module_name)
+    except ImportError:
+      continue
+    exc_type = getattr(mod, attr_name, None)
+    if isinstance(exc_type, type) and issubclass(exc_type, Exception):
+      resolved.append(exc_type)
+  return tuple(resolved)
+
+
+_LITELLM_API_ERRORS: tuple[type[Exception], ...] = tuple(
+    litellm.LITELLM_EXCEPTION_TYPES
+)
+_LITELLM_PERMANENT_ERRORS: tuple[type[Exception], ...] = (
+    _optional_exception_types(
+        ("litellm", "AuthenticationError"),
+        ("litellm", "PermissionDeniedError"),
+        ("litellm", "NotFoundError"),
+        ("litellm", "BadRequestError"),
+        ("litellm", "UnprocessableEntityError"),
+        ("litellm", "UnsupportedParamsError"),
+        ("litellm", "ContextWindowExceededError"),
+        ("litellm", "PaymentRequiredError"),
+        ("litellm", "ContentPolicyViolationError"),
+        ("litellm.exceptions", "RejectedRequestError"),
+    )
 )
 
 
-Request = google.auth.transport.requests.Request
+_GENAI_API_ERRORS: tuple[type[Exception], ...] = (
+    genai_errors.APIError,
+    google.auth.exceptions.GoogleAuthError,
+    requests.exceptions.RequestException,
+    *_optional_exception_types(
+        ("httpx", "HTTPError"),
+        ("httpx2", "HTTPError"),
+    ),
+)
+
+
+def _classify_genai_error(exc: Exception) -> type[Error]:
+  """Classifies a GenAI SDK/transport/auth exception as transient or permanent."""
+  if isinstance(exc, genai_errors.APIError):
+    if _is_transient_http_status(exc.code):
+      return TransientError
+    return PermanentError
+  if isinstance(exc, google.auth.exceptions.TransportError):
+    return TransientError
+  if isinstance(exc, google.auth.exceptions.GoogleAuthError):
+    return PermanentError
+  response = getattr(exc, "response", None)
+  status_code = getattr(response, "status_code", None)
+  if isinstance(status_code, int):
+    return (
+        TransientError
+        if _is_transient_http_status(status_code)
+        else PermanentError
+    )
+  return TransientError
+
+
+def _classify_litellm_error(exc: Exception) -> type[Error]:
+  """Classifies a LiteLLM exception as transient or permanent."""
+  if isinstance(exc, _LITELLM_PERMANENT_ERRORS):
+    return PermanentError
+  status_code = getattr(exc, "status_code", None)
+  if isinstance(status_code, int) and not _is_transient_http_status(
+      status_code
+  ):
+    return PermanentError
+  return TransientError
+
+
+def _encode_data_url(data: bytes, mime_type: str) -> str:
+  """Encodes binary bytes as a base64 data URL."""
+  base64_data = base64.b64encode(data).decode("utf-8")
+  return f"data:{mime_type};base64,{base64_data}"
+
+
+def _to_openai_content_dict(part: Any) -> dict[str, Any]:
+  """Translates a content item into an OpenAI-style chat message part.
+
+  Args:
+    part: A text string, `MediaPart`, or legacy `google.genai.types.Part`.
+
+  Returns:
+    An OpenAI-style chat message content part dictionary.
+
+  Raises:
+    TypeError: If `part` is an unsupported type or a `types.Part` lacking text
+      and inline binary data.
+  """
+  if isinstance(part, str):
+    return {"type": "text", "text": part}
+  if isinstance(part, MediaPart):
+    return {
+        "type": "image_url",
+        "image_url": {"url": _encode_data_url(part.data, part.mime_type)},
+    }
+  if isinstance(part, types.Part):
+    if part.text is not None:
+      return {"type": "text", "text": part.text}
+    if part.inline_data is not None:
+      if part.inline_data.data is None:
+        raise TypeError(
+            "Legacy types.Part inline_data.data must be bytes, got None."
+        )
+      return {
+          "type": "image_url",
+          "image_url": {
+              "url": _encode_data_url(
+                  part.inline_data.data,
+                  part.inline_data.mime_type or "application/octet-stream",
+              )
+          },
+      }
+    raise TypeError("Unsupported types.Part without text or inline_data.")
+  raise TypeError(f"Unsupported content item type: {type(part).__name__}")
+
+
+def _to_genai_contents(
+    contents: Sequence[ContentItem | types.Part],
+) -> list[str | types.Part]:
+  """Translates SDK-agnostic content items to google.genai contents."""
+  translated: list[str | types.Part] = []
+  for item in contents:
+    if isinstance(item, MediaPart):
+      translated.append(
+          types.Part.from_bytes(data=item.data, mime_type=item.mime_type)
+      )
+    else:
+      translated.append(item)
+  return translated
+
+
 _THOUGHT_PATTERN = re.compile(
     r"<\|channel>thought\n(.*?)\n<channel\|>", re.DOTALL
 )
-
-
-class ResponseParsingError(Exception):
-  """Raised when LLM response cannot be parsed or validated."""
-
-
-class LLMClient(abc.ABC):
-  """Abstract base class for LLM clients."""
-
-  def __init__(self, verbose: bool = False):
-    self.verbose = verbose
-
-  @property
-  @abc.abstractmethod
-  def supports_pdf(self) -> bool:
-    """Returns True if the LLM client supports PDF input."""
-
-  @abc.abstractmethod
-  def generate_content(
-      self,
-      contents: List[Union[str, Any]],
-      schema: Optional[Any] = None,
-      config: Optional[Dict[str, Any]] = None,
-      post_process: Optional[Callable[[Any], Any]] = None,
-  ) -> Any:
-    """Generates content using the specified configuration."""
 
 
 def create_llm_client(
@@ -90,7 +227,7 @@ class GenAIClientBase(LLMClient):
       self,
       api_key: str,
       model: str,
-      config: Optional[Dict[str, Any]] = None,
+      config: dict[str, Any] | None = None,
       verbose: bool = False,
   ):
     super().__init__(verbose=verbose)
@@ -101,16 +238,16 @@ class GenAIClientBase(LLMClient):
 
   def generate_content(
       self,
-      contents: List[Union[str, Any]],
-      schema: Optional[Any] = None,
-      config: Optional[Dict[str, Any]] = None,
-      post_process: Optional[Callable[[Any], Any]] = None,
-  ) -> Any:
+      contents: Sequence[ContentItem | types.Part],
+      schema: Any | None = None,
+      config: dict[str, Any] | None = None,
+      post_process: Callable[[Any], Any] | None = None,
+  ) -> MockResponse:
     """Calls the GenAI API's generate_content method.
 
     Args:
-      contents: A list of message parts, which can be strings or `types.Part`
-        objects.
+      contents: A sequence of message parts, which can be strings, `MediaPart`,
+        or `types.Part` objects.
       schema: An optional Pydantic model or dict representing the expected JSON
         schema for the response.
       config: An optional dictionary of configuration parameters to override or
@@ -129,9 +266,14 @@ class GenAIClientBase(LLMClient):
     if schema:
       merged_config["response_schema"] = schema
 
-    raw_response = self.client.models.generate_content(
-        model=self.model, contents=contents, config=merged_config  # pyrefly: ignore[bad-argument-type]
-    )
+    genai_contents = _to_genai_contents(contents)
+    try:
+      raw_response = self.client.models.generate_content(
+          model=self.model, contents=genai_contents, config=merged_config  # pyrefly: ignore[bad-argument-type]
+      )
+    except _GENAI_API_ERRORS as e:
+      err_cls = _classify_genai_error(e)
+      raise err_cls(f"GenAI API request failed: {e}") from e
 
     usage = None
     if hasattr(raw_response, "usage_metadata") and raw_response.usage_metadata:
@@ -167,36 +309,6 @@ class GemmaClient(GenAIClientBase):
   @property
   def supports_pdf(self) -> bool:
     return False
-
-
-class LLMUsage(pydantic.BaseModel):
-  prompt_tokens: int
-  completion_tokens: int
-  total_tokens: int
-
-
-class MockResponse:
-  """A response class to mimic genai response structure and hold metadata."""
-
-  def __init__(
-      self,
-      text: str,
-      parsed: Any = None,
-      thinking: Optional[str] = None,
-      usage: Optional[LLMUsage] = None,
-  ):
-    """Initializes the MockResponse.
-
-    Args:
-      text: The raw text response from the model.
-      parsed: The parsed object from the response, often a Pydantic model.
-      thinking: Optional, the extracted thinking process if available.
-      usage: Optional, the token usage metadata.
-    """
-    self.text = text
-    self.parsed = parsed
-    self.thinking = thinking
-    self.usage = usage
 
 
 def _clean_and_extract_json_string(text_response: str) -> str:
@@ -260,7 +372,7 @@ def _unwrap_json(parsed_json: Any, response_schema: Any) -> Any:
 def _validate_and_process_json(
     parsed_json: Any,
     response_schema: Any,
-    post_process: Optional[Callable[[Any], Any]] = None,
+    post_process: Callable[[Any], Any] | None = None,
 ) -> Any:
   """Validates parsed_json against response_schema, applying post_process on failure."""
   if isinstance(response_schema, type) and issubclass(
@@ -280,7 +392,7 @@ def _validate_and_process_json(
 def parse_structured_response(
     text_response: str,
     response_schema: Any,
-    post_process: Optional[Callable[[Any], Any]] = None,
+    post_process: Callable[[Any], Any] | None = None,
 ) -> Any:
   """Parses structured JSON from LLM response text."""
   parsed_json = None
@@ -342,10 +454,10 @@ class LiteLLMClient(LLMClient):
   def __init__(
       self,
       model: str,
-      api_base: Optional[str] = None,
-      api_key: Optional[str] = None,
+      api_base: str | None = None,
+      api_key: str | None = None,
       temperature: float = 0.0,
-      config: Optional[Dict[str, Any]] = None,
+      config: dict[str, Any] | None = None,
       verbose: bool = False,
       timeout: float = 300.0,
       max_retries: int = 3,
@@ -369,16 +481,16 @@ class LiteLLMClient(LLMClient):
 
   def _prepare_messages(
       self,
-      contents: List[Union[str, Any]],
-      schema: Optional[Any],
-      merged_config: Dict[str, Any],
+      contents: Sequence[ContentItem | types.Part | dict[str, Any]],
+      schema: Any | None,
+      merged_config: dict[str, Any],
       thinking_enabled: bool,
-  ) -> List[Dict[str, Any]]:
+  ) -> list[dict[str, Any]]:
     """Prepares messages in the LiteLLM/OpenAI format from contents.
 
     Args:
-      contents: A list of message parts, can be strings, types.Part, or dicts
-        with a "role".
+      contents: A sequence of message parts, which can be strings, `MediaPart`,
+        `types.Part`, or dicts with a "role".
       schema: An optional Pydantic schema to inject into the prompt.
       merged_config: The merged configuration dictionary.
       thinking_enabled: Whether to inject a thinking token in the system
@@ -388,7 +500,9 @@ class LiteLLMClient(LLMClient):
       A list of dictionaries, where each dictionary represents a message in the
       LiteLLM/OpenAI format.
     """
-    local_contents = contents.copy()
+    local_contents: list[ContentItem | types.Part | dict[str, Any]] = list(
+        contents
+    )
 
     # Always inject the schema to the prompt to provide semantic context.
     if schema:
@@ -403,27 +517,13 @@ class LiteLLMClient(LLMClient):
     messages = []
     user_content = []
     for part in local_contents:
-      if isinstance(part, str):
-        user_content.append({"type": "text", "text": part})
-      elif isinstance(part, types.Part):
-        if part.text:
-          user_content.append({"type": "text", "text": part.text})
-        elif part.inline_data:
-          data = part.inline_data.data
-          base64_data = base64.b64encode(data).decode("utf-8")  # pyrefly: ignore[bad-argument-type]
-          user_content.append({
-              "type": "image_url",
-              "image_url": {
-                  "url": (
-                      f"data:{part.inline_data.mime_type};base64,{base64_data}"
-                  )
-              },
-          })
-      elif isinstance(part, dict) and "role" in part:
+      if isinstance(part, dict) and "role" in part:
         if user_content:
           messages.append({"role": "user", "content": user_content})
           user_content = []
         messages.append(part)
+      else:
+        user_content.append(_to_openai_content_dict(part))
 
     if user_content:
       messages.append({"role": "user", "content": user_content})
@@ -454,7 +554,7 @@ class LiteLLMClient(LLMClient):
 
   def _parse_thinking_response(
       self, raw_output: str, thinking_enabled: bool
-  ) -> tuple[str, Optional[str]]:
+  ) -> tuple[str, str | None]:
     """Parses the raw output to separate thoughts and final answer if enabled."""
     thinking_process = None
     if thinking_enabled:
@@ -471,16 +571,16 @@ class LiteLLMClient(LLMClient):
 
   def generate_content(
       self,
-      contents: List[Union[str, Any]],
-      schema: Optional[Any] = None,
-      config: Optional[Dict[str, Any]] = None,
-      post_process: Optional[Callable[[Any], Any]] = None,
-  ) -> Any:
+      contents: Sequence[ContentItem | types.Part | dict[str, Any]],
+      schema: Any | None = None,
+      config: dict[str, Any] | None = None,
+      post_process: Callable[[Any], Any] | None = None,
+  ) -> MockResponse:
     """Calls LiteLLM completion API.
 
     Args:
-      contents: A list of message parts, which can be strings, `types.Part`
-        objects, or dictionaries with "role".
+      contents: A sequence of message parts, which can be strings, `MediaPart`,
+        `types.Part` objects, or dictionaries with "role".
       schema: An optional Pydantic model or dict representing the expected JSON
         schema for the response.
       config: An optional dictionary of configuration parameters to override or
@@ -627,7 +727,13 @@ class LiteLLMClient(LLMClient):
 
     try:
       return retryer(_make_request)
-    except Exception as e:
-      if not isinstance(e, (litellm.RateLimitError, ResponseParsingError)):
+    except ResponseParsingError:
+      raise
+    except (*_LITELLM_API_ERRORS, tenacity.RetryError) as e:
+      if not isinstance(e, litellm.RateLimitError):
         logging.exception("LiteLLM request failed: %s", e)
-      raise e
+      err_cls = _classify_litellm_error(e)
+      raise err_cls(f"LiteLLM request failed: {e}") from e
+    except Exception as e:
+      logging.exception("LiteLLM request failed: %s", e)
+      raise

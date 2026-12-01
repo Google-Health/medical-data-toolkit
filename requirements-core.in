@@ -1,0 +1,24 @@
+# Core offline runtime dependencies shared identically by downstream consumers,
+# including query-time LOINC/SNOMED medical coding (without Flask, Gunicorn, or
+# cloud/LLM/HTTP SDKs).
+# Install google-fhir-core==0.11.0 and google-fhir-r4==0.11.0 separately with
+# --no-deps --ignore-requires-python.
+
+absl-py==2.4.0
+immutabledict==4.3.1
+numpy==2.4.4
+pandas==3.0.2
+pillow==12.2.0
+# Downgraded from 7.34.1 to fix compatibility with google-fhir-r4.
+# Protobuf 7.x uses UPB backend by default, which removes attributes like '.label'
+# on descriptors that the FHIR library relies on.
+protobuf==4.25.3
+pydantic==2.12.5  # version 2.12.5 is required by litellm 1.83.14
+pypdfium2==5.7.1
+pyyaml==6.0.3
+
+# requirements for google-fhir-r4 and google-fhir-core
+antlr4-python3-runtime==4.13.2
+python-dateutil==2.9.0.post0
+stringcase==1.2.0
+

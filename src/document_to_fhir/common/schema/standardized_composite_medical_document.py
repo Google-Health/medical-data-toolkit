@@ -60,6 +60,19 @@ class StandardizedMedicalDocumentWithContext(pydantic.BaseModel):
   a FHIR bundle representation. It includes a validator to hydrate the
   `medical_document` field from raw dictionary data based on the
   `document_type`.
+
+  Attributes:
+    document_type: Classified `MedicalDocumentType` for this segment, or `None`.
+    start_page: 1-based starting page number within the composite document.
+    end_page: 1-based ending page number (inclusive) within the composite
+      document.
+    medical_document: Extracted structured medical document model, or `None` for
+      unsupported pass-through or failed segments.
+    fhir_bundle: Serialized FHIR R4 Bundle dict, or `None` when not generated.
+    error: Safe, message-free error identifier (`"<ExcType>"` or
+      `"<ExcType>(<CauseType>)"` when chained) populated only when segment
+      standardization fails under `fail_on_segment_error=False`; `None` for both
+      successful and unsupported pass-through segments.
   """
 
   model_config = pydantic.ConfigDict(arbitrary_types_allowed=True)
@@ -73,15 +86,25 @@ class StandardizedMedicalDocumentWithContext(pydantic.BaseModel):
 
   # We can store the FHIR Bundle as a JSON here for easy serialization
   fhir_bundle: Optional[dict[str, Any]] = pydantic.Field(default=None)
+  error: str | None = None
 
   @pydantic.model_validator(mode="before")
   @classmethod
   def hydrate_medical_document(cls, data: Any) -> Any:
     if not isinstance(data, dict):
       return data
+    data = dict(data)
 
     med_doc_raw = data.get("medical_document")
     doc_type = data.get("document_type")
+    if doc_type is not None and not isinstance(
+        doc_type, document_types.MedicalDocumentType
+    ):
+      try:
+        doc_type = document_types.MedicalDocumentType(doc_type)
+        data["document_type"] = doc_type
+      except ValueError:
+        pass
     fhir_bundle = data.get("fhir_bundle")
 
     # Logic: If we have a dict and a known type, convert to Pydantic object
@@ -108,6 +131,26 @@ class StandardizedMedicalDocumentWithContext(pydantic.BaseModel):
 
 
 class PipelineMetadata(pydantic.BaseModel):
+  """Per-stage latency and token usage telemetry for a composite document.
+
+  Attributes:
+    latency_ms: Nested timing dictionary (in milliseconds) containing
+      `"total"`, `"pre_processing"`, `"classification"`, and
+      `"standardization"` (`{"total": float, "segments": list[dict]}`). Each
+      entry in `"standardization"["segments"]` records `"document_type"`,
+      `"latency_ms"`, `"start_page"`, `"end_page"`, and an optional `"error"`
+      string (safe error identifier) present only for failed segments under
+      `fail_on_segment_error=False`. Callers aggregating latencies or counting
+      successful segments should filter out entries containing `"error"`.
+    token_usage: Optional per-stage token usage dictionary containing
+      `"classification"` (list of call dicts) and `"standardization"` (list of
+      per-segment dicts with `"document_type"`, `"start_page"`, `"end_page"`,
+      `"latency_ms"`, `"step_latencies"`, `"calls"`, and an optional `"error"`
+      string present only for failed segments). Failed segments preserve any
+      partial `"calls"` incurred before failure; callers counting successful
+      segments should filter on `"error"`.
+  """
+
   latency_ms: dict[str, Any]
   token_usage: Optional[dict[str, Any]] = None
 
@@ -147,4 +190,6 @@ class StandardizedCompositeMedicalDocumentWithContext(pydantic.BaseModel):
       self.standardized_medical_documents.append(doc)
 
   def sort_documents_by_page_number(self):
-    self.standardized_medical_documents.sort(key=lambda doc: doc.start_page)
+    self.standardized_medical_documents.sort(
+        key=lambda doc: (doc.start_page if doc.start_page is not None else 1)
+    )

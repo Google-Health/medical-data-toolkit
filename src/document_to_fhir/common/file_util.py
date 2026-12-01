@@ -16,6 +16,32 @@
 from typing import Any
 
 
+def fetch_images_by_page_range(
+    images: list[bytes],
+    start_page: int,
+    end_page: int,
+) -> list[bytes]:
+  """Slices a specific page range from a list of document images for entity extraction.
+
+  Args:
+    images: Document images in sequential order to slice from.
+    start_page: The starting page of the range (1-indexed).
+    end_page: The ending page of the range (1-indexed).
+
+  Returns:
+    A list of images bytes for the specified page range.
+  """
+  total_pages = len(images)
+
+  if not (1 <= start_page <= end_page <= total_pages):
+    raise ValueError(
+        f"Invalid page range [{start_page}, {end_page}] for total"
+        f" {total_pages} items."
+    )
+
+  return images[start_page - 1 : end_page]
+
+
 def file_exists(filepath: str | None) -> bool:
   """Checks if a file exists."""
   import os

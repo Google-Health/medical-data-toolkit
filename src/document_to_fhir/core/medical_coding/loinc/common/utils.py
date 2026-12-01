@@ -13,13 +13,11 @@
 # limitations under the License.
 """Utility functions for string manipulations and loinc data handling."""
 
-import json
 import logging
 import re
 from typing import Any
 
 import pandas
-import stringdist
 
 from src.document_to_fhir.common import file_util
 
@@ -31,6 +29,24 @@ read_prompt = file_util.read_prompt
 
 _TOKEN_PATTERN = re.compile(r"[a-z0-9]+")
 NORMALIZED_LEVENSHTEIN_THRESHOLD = 0.15
+
+
+def _levenshtein(s1: str, s2: str) -> int:
+  """Computes Levenshtein edit distance in O(min(len(s1), len(s2))) space."""
+  if len(s1) < len(s2):
+    s1, s2 = s2, s1
+  if not s2:
+    return len(s1)
+  previous_row = list(range(len(s2) + 1))
+  for i, c1 in enumerate(s1):
+    current_row = [i + 1]
+    for j, c2 in enumerate(s2):
+      insertions = previous_row[j + 1] + 1
+      deletions = current_row[j] + 1
+      substitutions = previous_row[j] + (c1 != c2)
+      current_row.append(min(insertions, deletions, substitutions))
+    previous_row = current_row
+  return previous_row[-1]
 
 
 def read_csv(filepath: str, **kwargs: Any) -> pandas.DataFrame:
@@ -46,7 +62,7 @@ class StringUtils:
   @classmethod
   def levenshtein_distance(cls, s1: str, s2: str) -> int:
     """Computes the Levenshtein distance between two strings."""
-    return stringdist.levenshtein(s1, s2)
+    return _levenshtein(s1, s2)
 
   @classmethod
   def normalized_levenshtein_distance(cls, s1: str, s2: str) -> float:
@@ -55,7 +71,7 @@ class StringUtils:
       return 0.0
     if not s1 or not s2:
       return 1.0
-    return stringdist.levenshtein_norm(s1, s2)
+    return _levenshtein(s1, s2) / max(len(s1), len(s2))
 
   @classmethod
   def tokenize(cls, text: str) -> list[str]:
@@ -117,21 +133,6 @@ class StringUtils:
       return ""
     cleaned = sorted(char.lower() for char in text if char.isalnum())
     return "".join(cleaned)
-
-  @classmethod
-  def extract_json_list_from_llm_response(cls, text: str) -> list[str]:
-    """Extracts a JSON list of strings from LLM response."""
-    if not text:
-      return []
-    # Find JSON list using regex
-    match = re.search(r"\[\s*.*?\s*\]", text, re.DOTALL)
-    if not match:
-      return []
-    try:
-      res = json.loads(match.group(0))
-      return res if isinstance(res, list) else []
-    except json.JSONDecodeError:
-      return []
 
 
 def read_loinc_kb(

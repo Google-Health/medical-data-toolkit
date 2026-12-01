@@ -57,25 +57,6 @@ class FileUtilsTest(absltest.TestCase):
 
 class StringUtilsTest(absltest.TestCase):
 
-  def test_extract_json_list_valid(self):
-    text = 'Here is the result: ["prop1", "prop2"]'
-    res = utils.StringUtils.extract_json_list_from_llm_response(text)
-    self.assertEqual(res, ["prop1", "prop2"])
-
-  def test_extract_json_list_empty(self):
-    res = utils.StringUtils.extract_json_list_from_llm_response("")
-    self.assertEqual(res, [])
-
-  def test_extract_json_list_no_match(self):
-    text = "No list here"
-    res = utils.StringUtils.extract_json_list_from_llm_response(text)
-    self.assertEqual(res, [])
-
-  def test_extract_json_list_invalid_json(self):
-    text = '[ "unclosed ]'
-    res = utils.StringUtils.extract_json_list_from_llm_response(text)
-    self.assertEqual(res, [])
-
   def test_levenshtein_distance(self):
     self.assertEqual(
         utils.StringUtils.levenshtein_distance("kitten", "sitting"), 3
@@ -170,6 +151,19 @@ class StringUtilsTest(absltest.TestCase):
         utils.StringUtils.get_similarity_ratio("glucose", "albumin"),
         1.0,
     )
+
+  def test_levenshtein_distance_edge_cases(self):
+    self.assertEqual(utils.StringUtils.levenshtein_distance("", ""), 0)
+    self.assertEqual(utils.StringUtils.levenshtein_distance("abc", ""), 3)
+    self.assertEqual(utils.StringUtils.levenshtein_distance("", "abc"), 3)
+    self.assertEqual(
+        utils.StringUtils.levenshtein_distance("kitten", "sitting"), 3
+    )
+    self.assertAlmostEqual(
+        utils.StringUtils.normalized_levenshtein_distance("kitten", "sitting"),
+        3 / 7,
+    )
+    self.assertEqual(utils.StringUtils.levenshtein_distance("café", "cafe"), 1)
 
 
 if __name__ == "__main__":

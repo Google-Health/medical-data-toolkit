@@ -48,15 +48,27 @@ class AbdmImmunizationFhirGeneratorTest(
     )
     org_data = resources.Organization(name="City Hospital")
     imm_1 = resources.Immunization(
+        dosage_reason="First dose",
+        dosage="1",
         vaccine_name="Covaxin",
-        date=datetime.date(2026, 1, 15),
+        date=datetime.datetime(
+            2026, 1, 15, 14, 30, tzinfo=datetime.timezone.utc
+        ),
+        patient_type=resources.PatientType.ADULT,
+        lot_number="LOT-2026-01",
+        manufacturer="Bharat Biotech",
         vaccine_code="1119349007",
-        dosage="1"
     )
     imm_2 = resources.Immunization(
+        dosage_reason="Booster dose",
+        dosage="booster",
         vaccine_name="Polio Vaccine",
-        date=datetime.date(2026, 2, 1),
-        dosage="1",
+        date=datetime.datetime(
+            2026, 2, 1, 9, 15, tzinfo=datetime.timezone.utc
+        ),
+        patient_type=resources.PatientType.ADULT,
+        lot_number="LOT-2026-02",
+        manufacturer="Serum Institute of India",
     )
 
     doc = abdm_medical_documents.AbdmImmunizationRecord(
@@ -113,8 +125,24 @@ class AbdmImmunizationFhirGeneratorTest(
         "Covaxin",
     )
     self.assertEqual(
+        imm_entries[0].resource.immunization.lot_number.value,
+        "LOT-2026-01",
+    )
+    self.assertEqual(
+        imm_entries[0].resource.immunization.manufacturer.display.value,
+        "Bharat Biotech",
+    )
+    self.assertEqual(
         imm_entries[1].resource.immunization.vaccine_code.text.value,
         "Polio Vaccine",
+    )
+    self.assertEqual(
+        imm_entries[1].resource.immunization.lot_number.value,
+        "LOT-2026-02",
+    )
+    self.assertEqual(
+        imm_entries[1].resource.immunization.manufacturer.display.value,
+        "Serum Institute of India",
     )
 
     # Verify bundle resource ordering: Composition, Patient, Practitioner,
@@ -194,6 +222,56 @@ class AbdmImmunizationFhirGeneratorTest(
     bundle = generator.generate_fhir(doc)
     composition = bundle.entry[0].resource.composition
     self.assertEmpty(composition.author)
+
+  def test_generate_fhir_preserves_datetime_offset_and_vaccine_metadata(self):
+    generator = abdm_immunization_fhir_generator.AbdmImmunizationFhirGenerator()
+    tz_ist = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
+    patient_data = resources.Patient(name="Jane Doe")
+    imm = resources.Immunization(
+        vaccine_name="Covaxin",
+        date=datetime.datetime(2026, 6, 25, 18, 27, tzinfo=tz_ist),
+        lot_number="AA-0987",
+        manufacturer="ZOTA",
+        dosage="1",
+    )
+    doc = abdm_medical_documents.AbdmImmunizationRecord(
+        patient=patient_data,
+        immunizations=[imm],
+    )
+
+    bundle = generator.generate_fhir(doc)
+
+    expected_us = int(
+        datetime.datetime(
+            2026, 6, 25, 12, 57, tzinfo=datetime.timezone.utc
+        ).timestamp()
+        * 1000000
+    )
+    composition = bundle.entry[0].resource.composition
+    self.assertEqual(composition.date.value_us, expected_us)
+    self.assertEqual(composition.date.timezone, "UTC")
+
+    encounter = next(
+        e.resource.encounter
+        for e in bundle.entry
+        if e.resource.HasField("encounter")
+    )
+    self.assertEqual(encounter.period.start.value_us, expected_us)
+    self.assertEqual(encounter.period.start.timezone, "UTC")
+
+    imm_fhir = next(
+        e.resource.immunization
+        for e in bundle.entry
+        if e.resource.HasField("immunization")
+    )
+    self.assertEqual(imm_fhir.occurrence.date_time.value_us, expected_us)
+    self.assertEqual(imm_fhir.occurrence.date_time.timezone, "UTC")
+    self.assertEqual(imm_fhir.lot_number.value, "AA-0987")
+    self.assertEqual(imm_fhir.manufacturer.display.value, "ZOTA")
+
+    fhir_json_str = json_format.print_fhir_to_json_string(bundle)
+    fhir_dict = json_format.load_json(fhir_json_str)
+    fhir_test_utils.assert_fhir_references_valid(self, fhir_dict)
 
 
 if __name__ == "__main__":

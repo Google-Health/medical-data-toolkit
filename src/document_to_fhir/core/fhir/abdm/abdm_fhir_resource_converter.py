@@ -13,9 +13,13 @@
 # limitations under the License.
 """Converts internal medical document models to ABDM FHIR resources."""
 
+from collections.abc import Sequence
 import datetime
 import decimal
 import logging
+import re
+
+import immutabledict
 
 from google.fhir.r4.proto.core import codes_pb2
 from google.fhir.r4.proto.core import datatypes_pb2
@@ -32,6 +36,30 @@ from google.fhir.r4.proto.core.resources import practitioner_pb2
 from src.document_to_fhir.common.schema import resources
 from src.document_to_fhir.common.schema.abdm import abdm_resources
 from src.document_to_fhir.core.fhir import fhir_utils
+from src.document_to_fhir.core.medical_coding.loinc.radiology import mappings
+
+_LOINC_SYSTEM = "http://loinc.org"
+_V2_0074_SYSTEM = "http://terminology.hl7.org/CodeSystem/v2-0074"
+# LOINC codes used to structure imaging reports.
+_DIAGNOSTIC_IMAGING_STUDY_LOINC = ("18748-4", "Diagnostic imaging study")
+_FINDINGS_LOINC = ("18782-3", "Radiology Study observation (narrative)")
+_IMPRESSION_LOINC = (
+    "19005-8",
+    "Radiology Imaging study [Impression] (narrative)",
+)
+# HL7 v2-0074 diagnostic service sections for RSNA modality types. Modalities
+# without an exact v2-0074 concept (e.g. MG, PT, RF) are emitted as text only.
+_V2_0074_BY_MODALITY = immutabledict.immutabledict({
+    "CT": ("CT", "CAT Scan"),
+    "XR": ("RX", "Radiograph"),
+    "US": ("RUS", "Radiology Ultrasound"),
+    "MR": ("NMR", "Nuclear Magnetic Resonance"),
+    "NM": ("NMS", "Nuclear Medicine Scan"),
+})
+_MODALITY_PATTERNS = tuple(
+    (re.compile(pattern), normalized)
+    for pattern, normalized in mappings.MODALITY_PATTERNS.items()
+)
 
 
 def _normalize_fhir_decimal(val_str: str) -> str | None:
@@ -495,6 +523,262 @@ def create_diagnostic_report(
   return report
 
 
+def create_radiology_exam_observation(
+    exam: resources.RadiologyExam,
+    observation_id: str,
+    patient_uri_ref: str,
+    effective_dt: datatypes_pb2.DateTime | None,
+    practitioner_ref: str | None = None,
+    organization_ref: str | None = None,
+) -> observation_pb2.Observation:
+  """Creates a FHIR Observation for one exam of a radiology report.
+
+  The Observation is identified by the exam's procedure LOINC code and carries
+  the exam's findings and impression as separate LOINC-coded components.
+
+  Args:
+    exam: The radiology exam (one examined region/procedure).
+    observation_id: The logical id of the Observation.
+    patient_uri_ref: Reference to the Patient.
+    effective_dt: Optional study date/time; if None, `effective` is omitted.
+    practitioner_ref: Optional reference to the interpreting practitioner; if
+      None, no practitioner performer is added.
+    organization_ref: Optional reference to the performing organization; if
+      None, no organization performer is added.
+
+  Returns:
+    The FHIR Observation.
+  """
+  if not exam:
+    raise ValueError("RadiologyExam cannot be None")
+
+  obs = observation_pb2.Observation(
+      id=datatypes_pb2.Id(value=observation_id),
+      meta=datatypes_pb2.Meta(
+          profile=[
+              datatypes_pb2.Canonical(
+                  value="https://nrces.in/ndhm/fhir/r4/StructureDefinition/Observation"
+              )
+          ]
+      ),
+      status=observation_pb2.Observation.StatusCode(
+          value=codes_pb2.ObservationStatusCode.FINAL
+      ),
+      category=[
+          datatypes_pb2.CodeableConcept(
+              coding=[
+                  datatypes_pb2.Coding(
+                      system=datatypes_pb2.Uri(
+                          value="http://terminology.hl7.org/CodeSystem/observation-category"
+                      ),
+                      code=datatypes_pb2.Code(value="imaging"),
+                      display=datatypes_pb2.String(value="Imaging"),
+                  )
+              ]
+          )
+      ],
+  )
+  if effective_dt:
+    obs.effective.date_time.CopyFrom(effective_dt)
+
+  procedure_loinc_code = (exam.procedure_loinc_code or "").strip()
+  procedure_loinc_common_name = (exam.procedure_loinc_common_name or "").strip()
+  exam_name = (exam.exam_name or "").strip()
+  region_imaged = (exam.region_imaged or "").strip()
+  laterality = (exam.laterality or "").strip()
+  if laterality.lower() == "unspecified":
+    laterality = ""
+
+  if procedure_loinc_code:
+    coding = obs.code.coding.add(
+        system=datatypes_pb2.Uri(value=_LOINC_SYSTEM),
+        code=datatypes_pb2.Code(value=procedure_loinc_code),
+    )
+    display_name = procedure_loinc_common_name or exam_name
+    if display_name:
+      coding.display.value = display_name
+
+  text_val = exam_name or region_imaged or procedure_loinc_common_name
+  if text_val:
+    obs.code.text.value = text_val
+  elif not obs.code.coding:
+    obs.code.text.value = _DIAGNOSTIC_IMAGING_STUDY_LOINC[1]
+
+  obs.subject.uri.value = patient_uri_ref
+
+  if practitioner_ref:
+    obs.performer.add().uri.value = practitioner_ref
+  if organization_ref:
+    obs.performer.add().uri.value = organization_ref
+
+  if region_imaged or laterality:
+    if (
+        laterality
+        and region_imaged
+        and not re.search(
+            rf"\b{re.escape(laterality)}\b", region_imaged, re.IGNORECASE
+        )
+    ):
+      obs.body_site.text.value = f"{laterality} {region_imaged}"
+    else:
+      obs.body_site.text.value = region_imaged or laterality
+
+  for (code, display), raw_text in (
+      (_FINDINGS_LOINC, exam.findings),
+      (_IMPRESSION_LOINC, exam.conclusion),
+  ):
+    text = (raw_text or "").strip()
+    if text:
+      component = obs.component.add()
+      component.code.coding.add(
+          system=datatypes_pb2.Uri(value=_LOINC_SYSTEM),
+          code=datatypes_pb2.Code(value=code),
+          display=datatypes_pb2.String(value=display),
+      )
+      component.value.string_value.value = text
+
+  return obs
+
+
+def _create_imaging_categories(
+    exams: Sequence[resources.RadiologyExam],
+) -> list[datatypes_pb2.CodeableConcept]:
+  """Returns Radiology plus one DiagnosticReport.category per distinct modality."""
+  categories = [
+      datatypes_pb2.CodeableConcept(
+          coding=[
+              datatypes_pb2.Coding(
+                  system=datatypes_pb2.Uri(value=_V2_0074_SYSTEM),
+                  code=datatypes_pb2.Code(value="RAD"),
+                  display=datatypes_pb2.String(value="Radiology"),
+              )
+          ]
+      )
+  ]
+  seen: set[str] = set()
+  for exam in exams:
+    modality_type = (exam.modality_type or "").strip()
+    modality_subtype = (exam.modality_subtype or "").strip()
+    modality_text = " ".join(m for m in (modality_type, modality_subtype) if m)
+    if not modality_text:
+      continue
+    normalized_modality = _normalize_modality(modality_type)
+    key = (normalized_modality or modality_text).lower()
+    if key in seen:
+      continue
+    seen.add(key)
+    category = datatypes_pb2.CodeableConcept(
+        text=datatypes_pb2.String(value=modality_text)
+    )
+    service_section = _V2_0074_BY_MODALITY.get(normalized_modality)
+    if service_section:
+      category.coding.add(
+          system=datatypes_pb2.Uri(value=_V2_0074_SYSTEM),
+          code=datatypes_pb2.Code(value=service_section[0]),
+          display=datatypes_pb2.String(value=service_section[1]),
+      )
+    categories.append(category)
+  return categories
+
+
+def _normalize_modality(modality: str | None) -> str:
+  """Normalizes free-text modality (e.g. "X-Ray", "MRI") to RSNA codes."""
+  if not modality or not modality.strip():
+    return ""
+  text = modality.lower()
+  for pattern, normalized in _MODALITY_PATTERNS:
+    if pattern.search(text):
+      return normalized
+  return modality.strip().upper()
+
+
+def _create_imaging_report_code(
+    exams: Sequence[resources.RadiologyExam],
+) -> datatypes_pb2.CodeableConcept:
+  """Returns DiagnosticReport.code for the exams in an imaging report.
+
+  CodeableConcept.coding entries must be equivalent translations of a single
+  concept, so different procedure LOINC codes cannot be combined here. A
+  single-exam report with a matched procedure LOINC uses that code; an uncoded
+  or multi-exam report uses the generic LOINC 18748-4 and the per-exam codes
+  are carried on the per-exam Observations referenced from
+  DiagnosticReport.result.
+
+  Args:
+    exams: The radiology exams in the report.
+
+  Returns:
+    The DiagnosticReport.code CodeableConcept.
+  """
+  codeable_concept = datatypes_pb2.CodeableConcept()
+  single_loinc_code = (
+      (exams[0].procedure_loinc_code or "").strip() if len(exams) == 1 else ""
+  )
+  if single_loinc_code:
+    exam = exams[0]
+    coding = codeable_concept.coding.add(
+        system=datatypes_pb2.Uri(value=_LOINC_SYSTEM),
+        code=datatypes_pb2.Code(value=single_loinc_code),
+    )
+    display_name = (exam.procedure_loinc_common_name or "").strip() or (
+        exam.exam_name or ""
+    ).strip()
+    if display_name:
+      coding.display.value = display_name
+  else:
+    codeable_concept.coding.add(
+        system=datatypes_pb2.Uri(value=_LOINC_SYSTEM),
+        code=datatypes_pb2.Code(value=_DIAGNOSTIC_IMAGING_STUDY_LOINC[0]),
+        display=datatypes_pb2.String(value=_DIAGNOSTIC_IMAGING_STUDY_LOINC[1]),
+    )
+  exam_names = []
+  for exam in exams:
+    name = (exam.exam_name or "").strip() or (
+        exam.procedure_loinc_common_name or ""
+    ).strip()
+    if name:
+      exam_names.append(name)
+  if exam_names:
+    codeable_concept.text.value = ", ".join(exam_names)
+  elif not single_loinc_code:
+    codeable_concept.text.value = _DIAGNOSTIC_IMAGING_STUDY_LOINC[1]
+  return codeable_concept
+
+
+def _create_imaging_conclusion(
+    exams: Sequence[resources.RadiologyExam],
+) -> str:
+  """Returns DiagnosticReport.conclusion built from per-exam impressions.
+
+  DiagnosticReport.conclusion is defined as the report's interpretation /
+  impression, so each exam contributes its impression. Exams without an
+  impression contribute their findings (prefixed "Findings:") so that clinical
+  content is not lost for consumers that only read the conclusion. Full
+  findings and impressions are always available on the per-exam Observations.
+
+  Args:
+    exams: The radiology exams in the report.
+
+  Returns:
+    The conclusion text, or "NA" (ABDM requires conclusion 1..1).
+  """
+  lines = []
+  for exam in exams:
+    conclusion = (exam.conclusion or "").strip()
+    findings = (exam.findings or "").strip()
+    if conclusion:
+      text = conclusion
+    elif findings:
+      text = f"Findings: {findings}"
+    else:
+      continue
+    label = (exam.exam_name or "").strip() or (exam.region_imaged or "").strip()
+    if len(exams) > 1 and label:
+      text = f"{label}: {text}"
+    lines.append(text)
+  return "\n".join(lines) if lines else "NA"
+
+
 def create_imaging_diagnostic_report(
     report_id: str,
     patient_uri_ref: str,
@@ -502,29 +786,45 @@ def create_imaging_diagnostic_report(
     organization_ref: str | None,
     encounter_uri_ref: str | None,
     effective_dt: datatypes_pb2.DateTime | None,
-    exam_name: str,
-    modality: str | None = None,
-    findings: str | None = None,
-    conclusion: str | None = None,
-    conclusion_code: str | None = None,
-    modality_subtype: str | None = None,
-    procedure_loinc_code: str | None = None,
-    procedure_loinc_common_name: str | None = None,
+    exams: Sequence[resources.RadiologyExam],
+    observation_refs: Sequence[str] | None = None,
 ) -> diagnostic_report_pb2.DiagnosticReport:
-  """Creates a FHIR DiagnosticReport resource for Imaging."""
-  codeable_concept = datatypes_pb2.CodeableConcept()
-  if procedure_loinc_code:
-    coding = codeable_concept.coding.add(
-        system=datatypes_pb2.Uri(value="http://loinc.org"),
-        code=datatypes_pb2.Code(value=procedure_loinc_code),
-    )
-    display_name = procedure_loinc_common_name or exam_name
-    if display_name:
-      coding.display.value = display_name
-  text_value = exam_name or procedure_loinc_common_name
-  if text_value:
-    codeable_concept.text.value = text_value
+  """Creates an ABDM DiagnosticReportImaging for one or more imaging exams.
 
+  FHIR R4/R4B workaround for multi-exam (multi-region) reports:
+    - category: Radiology plus one entry per distinct modality.
+    - code: the exam's procedure LOINC, or generic 18748-4 when >1 exam or
+      uncoded.
+    - result: one Observation per exam (procedure LOINC code, body site,
+      findings 18782-3 and impression 19005-8 components).
+    - conclusion: per-exam impressions (findings when impression is absent).
+
+  TODO(R5): When upgrading to FHIR R5, replace this workaround with:
+    - DiagnosticReport.composition -> a report Composition with one section
+      per exam (procedure LOINC) and Findings / Impression sub-sections
+      whose entries reference the per-exam Observations.
+    - DiagnosticReport.supportingInfo -> one Procedure per performed exam.
+    - Observation.bodyStructure -> BodyStructure with laterality.
+    - DiagnosticReport.conclusion as markdown.
+
+  Args:
+    report_id: The logical id of the DiagnosticReport.
+    patient_uri_ref: Reference to the Patient.
+    practitioner_ref: Optional reference to the interpreting practitioner; if
+      None, `results_interpreter` and the practitioner performer are omitted.
+    organization_ref: Optional reference to the performing organization; if
+      None, no organization performer is added.
+    encounter_uri_ref: Optional reference to the Encounter; if None,
+      `encounter` is omitted.
+    effective_dt: Optional study date/time; if None, `effective` and `issued`
+      are omitted.
+    exams: The radiology exams in the report.
+    observation_refs: Optional references to the per-exam Observations; if
+      None, `result` is omitted.
+
+  Returns:
+    The FHIR DiagnosticReport.
+  """
   encounter_reference = None
   if encounter_uri_ref:
     encounter_reference = datatypes_pb2.Reference()
@@ -536,22 +836,6 @@ def create_imaging_diagnostic_report(
       issued_precision = datatypes_pb2.Instant.MICROSECOND
     elif effective_dt.precision == datatypes_pb2.DateTime.MILLISECOND:
       issued_precision = datatypes_pb2.Instant.MILLISECOND
-
-  category_concept = datatypes_pb2.CodeableConcept(
-      coding=[
-          datatypes_pb2.Coding(
-              system=datatypes_pb2.Uri(value="http://snomed.info/sct"),
-              code=datatypes_pb2.Code(value="721981007"),
-              display=datatypes_pb2.String(value="Diagnostic studies report"),
-          )
-      ]
-  )
-  # Modality and modality_subtype are combined to store in category.text.
-  modality_parts = [m for m in (modality, modality_subtype) if m]
-  if modality_parts:
-    category_concept.text.value = " ".join(modality_parts)
-
-  categories = [category_concept]
 
   report = diagnostic_report_pb2.DiagnosticReport(
       id=datatypes_pb2.Id(value=report_id),
@@ -565,8 +849,8 @@ def create_imaging_diagnostic_report(
       status=diagnostic_report_pb2.DiagnosticReport.StatusCode(
           value=codes_pb2.DiagnosticReportStatusCode.FINAL
       ),
-      category=categories,
-      code=codeable_concept,
+      category=_create_imaging_categories(exams),
+      code=_create_imaging_report_code(exams),
   )
   if effective_dt:
     report.effective.date_time.CopyFrom(effective_dt)
@@ -576,34 +860,30 @@ def create_imaging_diagnostic_report(
   report.subject.uri.value = patient_uri_ref
   if encounter_reference:
     report.encounter.CopyFrom(encounter_reference)
+  if observation_refs:
+    for obs_ref in observation_refs:
+      report.result.add().uri.value = obs_ref
   if practitioner_ref:
     report.results_interpreter.add().uri.value = practitioner_ref
     report.performer.add().uri.value = practitioner_ref
   if organization_ref:
     report.performer.add().uri.value = organization_ref
 
-  conclusions = []
-  if findings:
-    conclusions.append(f"Findings: {findings}")
-  if conclusion:
-    conclusions.append(f"Conclusion: {conclusion}")
+  report.conclusion.value = _create_imaging_conclusion(exams)
 
-  if conclusions:
-    report.conclusion.value = "\n".join(conclusions)
-  else:
-    report.conclusion.value = "NA"
-
-  if conclusion_code:
-    display_val = conclusion if conclusion else "Coded Conclusion"
-    report.conclusion_code.add(
-        coding=[
-            datatypes_pb2.Coding(
-                system=datatypes_pb2.Uri(value="http://snomed.info/sct"),
-                code=datatypes_pb2.Code(value=conclusion_code),
-                display=datatypes_pb2.String(value=display_val),
-            )
-        ]
-    )
+  for exam in exams:
+    conclusion_code = (exam.conclusion_code or "").strip()
+    if conclusion_code:
+      display_val = (exam.conclusion or "").strip() or "Coded Conclusion"
+      report.conclusion_code.add(
+          coding=[
+              datatypes_pb2.Coding(
+                  system=datatypes_pb2.Uri(value="http://snomed.info/sct"),
+                  code=datatypes_pb2.Code(value=conclusion_code),
+                  display=datatypes_pb2.String(value=display_val),
+              )
+          ]
+      )
 
   return report
 
@@ -794,25 +1074,22 @@ def create_immunization(
         display=datatypes_pb2.String(value="Administering Provider"),
     )
 
-  if occurrence_date:
-    if isinstance(occurrence_date, datetime.datetime):
-      occ_dt = occurrence_date
-      if occ_dt.tzinfo is None:
-        occ_dt = occ_dt.replace(tzinfo=datetime.timezone.utc)
-      imm.occurrence.date_time.CopyFrom(fhir_utils.to_fhir_datetime(occ_dt))
-    else:
-      dt = datetime.datetime.combine(
-          occurrence_date, datetime.time.min
-      ).replace(tzinfo=datetime.timezone.utc)
-      imm.occurrence.date_time.CopyFrom(fhir_utils.to_fhir_datetime(dt))
-  elif immunization.date:
-    dt = datetime.datetime.combine(
-        immunization.date, datetime.time.min
-    ).replace(tzinfo=datetime.timezone.utc)
-    imm.occurrence.date_time.CopyFrom(fhir_utils.to_fhir_datetime(dt))
+  target_date = (
+      occurrence_date if occurrence_date is not None else immunization.date
+  )
+  if target_date is not None:
+    imm.occurrence.date_time.CopyFrom(
+        fhir_utils.to_fhir_datetime(fhir_utils.to_utc_datetime(target_date))
+    )
 
   if encounter_uri_ref:
     imm.encounter.uri.value = encounter_uri_ref
+
+  if lot_number := (immunization.lot_number or "").strip():
+    imm.lot_number.value = lot_number
+
+  if manufacturer := (immunization.manufacturer or "").strip():
+    imm.manufacturer.display.value = manufacturer
 
   if immunization.vaccine_code and immunization.vaccine_code_name:
     imm.vaccine_code.coding.add(

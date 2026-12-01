@@ -98,11 +98,10 @@ class AbdmImmunizationFhirGenerator(fhir_generator.IFhirGenerator):
 
     doc_dt = None
     for imm in immunization_record.immunizations:
-      if imm.date:
-        dt = datetime.datetime.combine(imm.date, datetime.time.min).replace(
-            tzinfo=datetime.timezone.utc
+      if imm.date is not None:
+        doc_dt = fhir_utils.to_fhir_datetime(
+            fhir_utils.to_utc_datetime(imm.date)
         )
-        doc_dt = fhir_utils.to_fhir_datetime(dt)
         break
 
     encounter = resource_converter.create_encounter(

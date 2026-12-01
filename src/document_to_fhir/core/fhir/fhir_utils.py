@@ -14,14 +14,38 @@
 """Utility functions for FHIR proto conversions and parsing."""
 
 import datetime
-from typing import Optional
+import json
+from typing import Any, Optional
 
 from google.fhir.r4.proto.core import codes_pb2
 from google.fhir.r4.proto.core import datatypes_pb2
+from google.fhir.r4.proto.core.resources import bundle_and_contained_resource_pb2
+from google.fhir.r4 import json_format
 from src.document_to_fhir.common.schema import resources
 
 
 _MICROSECONDS_PER_SECOND = 1000000
+
+
+def to_utc_datetime(
+    date_or_dt: datetime.date | datetime.datetime,
+) -> datetime.datetime:
+  """Converts a date or datetime to a timezone-aware UTC datetime.
+
+  Args:
+    date_or_dt: The date or datetime instance to convert. Naive datetimes and
+      dates (at midnight) are assumed to be in UTC.
+
+  Returns:
+    A timezone-aware datetime in UTC.
+  """
+  if isinstance(date_or_dt, datetime.datetime):
+    if date_or_dt.tzinfo is not None:
+      return date_or_dt.astimezone(datetime.timezone.utc)
+    return date_or_dt.replace(tzinfo=datetime.timezone.utc)
+  return datetime.datetime.combine(date_or_dt, datetime.time.min).replace(
+      tzinfo=datetime.timezone.utc
+  )
 
 
 def to_fhir_datetime(dt: datetime.datetime) -> datatypes_pb2.DateTime:
@@ -123,3 +147,27 @@ def to_fhir_telecom(
     telecom.system.value = codes_pb2.ContactPointSystemCode.URL
     telecoms.append(telecom)
   return telecoms
+
+
+def serialize_fhir_bundle_to_json_string(
+    fhir_bundle: (
+        bundle_and_contained_resource_pb2.Bundle | dict[str, Any] | str | None
+    ),
+) -> str | None:
+  """Serializes a FHIR R4 Bundle protobuf, dict, or JSON string to JSON.
+
+  Args:
+    fhir_bundle: A FHIR R4 Bundle protobuf message, JSON dictionary, JSON
+      string, or None.
+
+  Returns:
+    The serialized FHIR R4 Bundle as a JSON string, or None if `fhir_bundle` is
+    None.
+  """
+  if fhir_bundle is None:
+    return None
+  if isinstance(fhir_bundle, str):
+    return fhir_bundle
+  if isinstance(fhir_bundle, dict):
+    return json.dumps(fhir_bundle)
+  return json_format.print_fhir_to_json_string(fhir_bundle)

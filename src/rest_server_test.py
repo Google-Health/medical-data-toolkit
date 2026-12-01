@@ -30,6 +30,7 @@ class RestServerTest(absltest.TestCase):
     rest_server.flask_app.testing = True
     self.client = rest_server.flask_app.test_client()
     rest_server._composite_standardizer = None
+    rest_server.mapper_factory.clear_mapper_registry_cache()
     self.max_pages_patcher = unittest.mock.patch(
         'src.rest_server._get_max_pdf_pages',
         return_value=40,
@@ -608,7 +609,7 @@ class RestServerTest(absltest.TestCase):
         'loinc_property_kb_csv_path': 'dummy_property.csv',
         'loinc_rsna_playbook_index_csv_path': 'dummy_rsna.csv',
     }
-    mapper = rest_server._create_loinc_mapper(config)
+    mapper = rest_server.mapper_factory.create_loinc_mapper(config)
     mock_analyte_index_csv.assert_called_once_with('dummy_analyte.csv')
     mock_system_mapper_csv.assert_called_once_with('dummy_system.csv')
     mock_property_mapper_csv.assert_called_once_with('dummy_property.csv')
@@ -673,7 +674,7 @@ class RestServerTest(absltest.TestCase):
         'snomed_drug_form_kb_path': 'dummy_form.txt',
         'snomed_drug_route_kb_path': 'dummy_route.txt',
     }
-    mapper = rest_server._create_snomed_drug_mapper(config)
+    mapper = rest_server.mapper_factory.create_snomed_drug_mapper(config)
     mock_brand_idx.assert_called_once_with('dummy_brand.txt')
     mock_generic_idx.assert_called_once_with('dummy_generic.txt')
     mock_substance_idx.assert_called_once_with('dummy_substance.txt')
@@ -711,7 +712,7 @@ class RestServerTest(absltest.TestCase):
     config = {
         'snomed_vaccine_kb_path': 'dummy_vaccine.tsv',
     }
-    mapper = rest_server._create_snomed_vaccine_mapper(config)
+    mapper = rest_server.mapper_factory.create_snomed_vaccine_mapper(config)
     mock_vaccine_idx.assert_called_once_with('dummy_vaccine.tsv')
     mock_query_engine_cls.assert_called_once_with(
         vaccine_index=mock_vaccine_idx.return_value,
@@ -729,18 +730,19 @@ class RestServerTest(absltest.TestCase):
         with self.assertRaisesRegex(
             ValueError, 'snomed_vaccine_kb_path is required in config\\.'
         ):
-          rest_server._create_snomed_vaccine_mapper(invalid_config)
+          rest_server.mapper_factory.create_snomed_vaccine_mapper(
+              invalid_config)
 
   @unittest.mock.patch(
-      'src.rest_server._create_loinc_mapper'
+      'src.rest_server.mapper_factory.create_loinc_mapper'
   )
   @unittest.mock.patch(
-      'src.rest_server._create_snomed_drug_mapper'
+      'src.rest_server.mapper_factory.create_snomed_drug_mapper'
   )
   @unittest.mock.patch(
-      'src.rest_server._create_snomed_vaccine_mapper'
+      'src.rest_server.mapper_factory.create_snomed_vaccine_mapper'
   )
-  def test_get_mapper_registry(
+  def test_get_medical_coding_mapper_registry(
       self, mock_vaccine_mapper, mock_snomed_mapper, mock_loinc_mapper
   ):
     mock_loinc = unittest.mock.MagicMock()
@@ -750,41 +752,55 @@ class RestServerTest(absltest.TestCase):
     mock_snomed_mapper.return_value = mock_snomed
     mock_vaccine_mapper.return_value = mock_vaccine
 
-    config = {'dummy': 'config'}
-    registry = rest_server._get_mapper_registry(config)
+    config = {
+        'loinc_analaytes_index_csv_path': 'dummy_analyte.csv',
+        'snomed_vaccine_kb_path': 'dummy_vaccine.tsv',
+        'unrelated_key': 'ignored',
+    }
+    expected_projected_config = {
+        'loinc_analaytes_index_csv_path': 'dummy_analyte.csv',
+        'snomed_vaccine_kb_path': 'dummy_vaccine.tsv',
+    }
+    registry = rest_server.mapper_factory.get_medical_coding_mapper_registry(
+        config
+    )
 
-    mock_loinc_mapper.assert_called_once_with(config)
-    mock_snomed_mapper.assert_called_once_with(config)
-    mock_vaccine_mapper.assert_called_once_with(config)
+    mock_loinc_mapper.assert_called_once_with(expected_projected_config)
+    mock_snomed_mapper.assert_called_once_with(expected_projected_config)
+    mock_vaccine_mapper.assert_called_once_with(expected_projected_config)
     self.assertEqual(
         registry,
         {
-            rest_server.resources.LabTest: mock_loinc,
-            rest_server.medical_documents.RadiologyReport: mock_loinc,
-            rest_server.abdm_medical_documents.AbdmRadiologyReport: mock_loinc,
-            rest_server.resources.Medication: mock_snomed,
-            rest_server.resources.Immunization: mock_vaccine,
+            rest_server.mapper_factory.resources.LabTest: mock_loinc,
+            rest_server.mapper_factory.resources.RadiologyExam: mock_loinc,
+            rest_server.mapper_factory.resources.Medication: mock_snomed,
+            rest_server.mapper_factory.resources.Immunization: mock_vaccine,
         },
     )
 
   def test_document_type_mapping_immunization(self):
-    self.assertIn('IMMUNIZATION', rest_server._DOCUMENT_TYPE_MAPPING)
-    mapping = rest_server._DOCUMENT_TYPE_MAPPING['IMMUNIZATION']
+    self.assertIn(
+        rest_server.document_types.MedicalDocumentType.IMMUNIZATION,
+        rest_server.schema_factory.ABDM_DOCUMENT_TYPE_MAPPING,
+    )
+    mapping = rest_server.schema_factory.ABDM_DOCUMENT_TYPE_MAPPING[
+        rest_server.document_types.MedicalDocumentType.IMMUNIZATION
+    ]
     self.assertIs(
-        mapping['extractor_class'],
-        rest_server.immunization_extractor.ImmunizationExtractor,
+        mapping.extractor_class,
+        rest_server.schema_factory.immunization_extractor.ImmunizationExtractor,
     )
     self.assertIs(
-        mapping['schema'],
-        rest_server.abdm_medical_documents.AbdmImmunizationRecord,
+        mapping.schema,
+        rest_server.schema_factory.abdm_medical_documents.AbdmImmunizationRecord,
     )
     self.assertIs(
-        mapping['fhir_generator_class'],
-        rest_server.abdm_immunization_fhir_generator.AbdmImmunizationFhirGenerator,
+        mapping.fhir_generator_class,
+        rest_server.schema_factory.abdm_immunization_fhir_generator.AbdmImmunizationFhirGenerator,
     )
 
   @unittest.mock.patch(
-      'src.rest_server._get_mapper_registry'
+      'src.rest_server.mapper_factory.get_medical_coding_mapper_registry'
   )
   @unittest.mock.patch(
       'src.rest_server.medical_document_standardizer.MedicalDocumentStandardizer'
@@ -792,26 +808,32 @@ class RestServerTest(absltest.TestCase):
   def test_create_standardizer_map_immunization(
       self,
       mock_standardizer_cls,
-      mock_get_mapper_registry,
+      mock_get_medical_coding_mapper_registry,
   ):
     mock_registry = {
-        rest_server.resources.Immunization: unittest.mock.MagicMock()
+        rest_server.mapper_factory.resources.Immunization: (
+            unittest.mock.MagicMock()
+        )
     }
-    mock_get_mapper_registry.return_value = mock_registry
+    mock_get_medical_coding_mapper_registry.return_value = mock_registry
     mock_client = unittest.mock.MagicMock()
 
     mock_extractor_cls = unittest.mock.MagicMock()
     mock_fhir_gen_cls = unittest.mock.MagicMock()
 
-    with unittest.mock.patch.dict(
-        rest_server._DOCUMENT_TYPE_MAPPING,
-        {
-            'IMMUNIZATION': {
-                'extractor_class': mock_extractor_cls,
-                'schema': rest_server.abdm_medical_documents.AbdmImmunizationRecord,
-                'fhir_generator_class': mock_fhir_gen_cls,
-            }
-        },
+    with unittest.mock.patch.object(
+        rest_server.schema_factory,
+        'get_abdm_document_config',
+        return_value=rest_server.schema_factory.AbdmDocumentConfig(
+            document_type=(
+                rest_server.document_types.MedicalDocumentType.IMMUNIZATION
+            ),
+            extractor_class=mock_extractor_cls,
+            schema=(
+                rest_server.schema_factory.abdm_medical_documents.AbdmImmunizationRecord
+            ),
+            fhir_generator_class=mock_fhir_gen_cls,
+        ),
     ):
       config = {'supported_types': ['IMMUNIZATION']}
       standardizer_map = rest_server._create_standardizer_map(
@@ -819,7 +841,8 @@ class RestServerTest(absltest.TestCase):
       )
 
       mock_extractor_cls.assert_called_once_with(
-          mock_client, rest_server.abdm_medical_documents.AbdmImmunizationRecord
+          mock_client, (rest_server.schema_factory.abdm_medical_documents.
+                        AbdmImmunizationRecord)
       )
       mock_fhir_gen_cls.assert_called_once_with()
       mock_standardizer_cls.assert_called_once_with(
@@ -837,6 +860,19 @@ class RestServerTest(absltest.TestCase):
           ],
           mock_standardizer_cls.return_value,
       )
+
+  def test_init_fork_module_state_clears_mapper_registry_cache(self):
+    rest_server._composite_standardizer = unittest.mock.MagicMock()
+    rest_server._max_pdf_pages = 40
+    with unittest.mock.patch.object(
+        rest_server.mapper_factory,
+        'clear_mapper_registry_cache',
+        autospec=True,
+    ) as mock_clear_cache:
+      rest_server._init_fork_module_state()
+    mock_clear_cache.assert_called_once_with()
+    self.assertIsNone(rest_server._composite_standardizer)
+    self.assertIsNone(rest_server._max_pdf_pages)
 
 
 if __name__ == '__main__':

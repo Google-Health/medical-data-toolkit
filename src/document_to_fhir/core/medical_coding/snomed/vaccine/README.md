@@ -148,12 +148,33 @@ the foundation for `SnomedVaccineIndex`.
 
 #### Running the Builders
 
-To run the builder in a standard Python environment (simulating open source):
+##### Recommended: Unified KB Builder (`build_all_kbs`)
+
+Use the unified `build_all_kbs` CLI to build `SnomedVaccineIndex.tsv` (alone or
+alongside LOINC and SNOMED Drug KBs) and emit a verified `coding_config.yaml`
+(expects `snomed_code` and `preferred_display_term` columns in the input CSV):
+
+In a standard Python environment:
 
 ```bash
 python -m venv venv
 source venv/bin/activate  # Or venv\Scripts\activate on Windows
-pip install -r src/document_to_fhir/core/medical_coding/snomed/requirements.txt
+pip install -r requirements-kb.txt
+python -m src.document_to_fhir.core.medical_coding.build_all_kbs \
+  --output_dir="/path/to/coding_kbs" \
+  --snomed_vaccine_csv="/path/to/snomed_vaccine_raw.csv" \
+  --client_type="gemma" \
+  --model_name="gemma-4-26b-a4b-it" \
+  --api_key="$GEMINI_API_KEY"
+```
+
+##### Single-Domain Builder CLI (`builder_main`)
+
+Use `builder_main` directly when your input CSV uses custom column names:
+
+To run the builder in a standard Python environment (after installing `requirements-kb.txt` as shown above):
+
+```bash
 python -m src.document_to_fhir.core.medical_coding.snomed.vaccine.axes_kb.builder_main \
   --input_csv_path="/path/to/snomed_vaccine_raw.csv" \
   --input_snomed_code_col_name="snomed_code" \
